@@ -1,0 +1,31 @@
+# Phase 4 example: all runs of one generation at once (movie type MT1), camera path with keyframes.
+data:
+  experiment_id: ga_jj_001
+  source: replays
+selection:
+  generations: [40]
+movie:
+  type: simultaneous
+color:
+  attribute: fitness
+  colormap: plasma
+  opacity: 0.8
+  background_brightness: 0.6
+camera:
+  mode: leader
+  smoothing: 0.3
+  transition: 1.5
+  keyframes:
+    - {time: 0, mode: group}                 # start: fit all 64 runs
+    - {time: 4, mode: leader, zoom: 3}       # zoom in on the leader
+    - {time: 18, mode: full}                 # zoom out to the full level at the end
+overlays:
+  title: "ga_jj_001"
+  trail_seconds: 0.5
+  death_marker_seconds: 2
+output:
+  width: 1280
+  height: 720
+  fps: 30
+  speed: 2.0
+  file: data/movies/ga_jj_001/generation_0040.mp4

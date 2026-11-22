@@ -1,0 +1,24 @@
+# Phase 3, Track A: GA on Jungle Jaunt (spec Phase 3, Section 7).
+experiment_id: ga_jj_001
+env:
+  save_state: jj_start_dk
+  no_progress_frames: 300        # S06: 5 seconds without a new maximum X
+  max_steps: 20000
+  stop_conditions: [S01, S02, S03, S04, S05, S06, S07, S08]
+parallel:
+  workers: 14                    # Ryzen 7 3700X default; use 2 in the cloud sandbox
+recorder:
+  record_every: 4
+  capture_sprites: true
+mutation:
+  calm_factor: 0.02              # keep the part that works (measured: 0.25 broke most children)
+  always_focus_mutation: true
+  extend: 1.0                    # always extend a genome the run used up (measured: 30% left most runs idle)
+evolution:
+  population: 100
+  elite: 5
+  tournament: 4
+  crossover_rate: 0.2           # measured: 0.5 joined unrelated timelines too often
+  max_generations: 2000
+  stall_generations: 50
+  seed: 0

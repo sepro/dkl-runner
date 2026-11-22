@@ -1,0 +1,15 @@
+# Mode A framework test (Phase 2): random agents with background capture and replays.
+experiment_id: random_agent_test
+env:
+  save_state: jj_start_dk
+  frame_skip: 4
+  no_progress_frames: 300
+  max_steps: 3000
+parallel:
+  workers: 14
+recorder:
+  record_every: 4
+  capture_sprites: false
+capture:
+  enabled: true
+  capture_every: 4

@@ -1,0 +1,69 @@
+{
+  "name": "dkl-ai (GPU, RTX 4080)",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": "..",
+    "args": {
+      "BASE": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04"
+    }
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/desktop-lite:1": {},
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "lts"
+    },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "forwardPorts": [
+    6080,
+    6006,
+    2718,
+    5173
+  ],
+  "portsAttributes": {
+    "6080": {
+      "label": "noVNC desktop (password: vscode)"
+    },
+    "6006": {
+      "label": "TensorBoard"
+    },
+    "2718": {
+      "label": "marimo"
+    },
+    "5173": {
+      "label": "Viewer (Vite)"
+    }
+  },
+  "mounts": [
+    "source=dkl-uv-cache,target=/home/vscode/.cache/uv,type=volume",
+    "source=dkl-venv-gpu,target=/opt/venv,type=volume",
+    "source=dkl-claude-config,target=/home/vscode/.claude,type=volume"
+  ],
+  "containerEnv": {
+    "DKL_DATA": "${containerWorkspaceFolder}/data",
+    "DKL_TORCH_EXTRA": "gpu",
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "remoteUser": "vscode",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff",
+        "marimo-team.vscode-marimo",
+        "redhat.vscode-yaml",
+        "anthropic.claude-code",
+        "yzhang.markdown-all-in-one"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/venv/bin/python"
+      }
+    }
+  },
+  "runArgs": [
+    "--gpus",
+    "all"
+  ]
+}

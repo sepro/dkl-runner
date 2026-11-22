@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DKL AI run viewer</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>DKL AI <span>run viewer</span></h1>
+      <p id="summary">Loading…</p>
+    </header>
+    <main>
+      <div id="stage">
+        <canvas id="view"></canvas>
+        <div id="tooltip" hidden></div>
+      </div>
+      <section id="transport">
+        <button id="play" title="Play / pause (space)">▶</button>
+        <button id="back" title="Step back">⏮</button>
+        <button id="forward" title="Step forward">⏭</button>
+        <input id="timeline" type="range" min="0" max="1" value="0" step="1" />
+        <span id="clock">0:00.0</span>
+        <select id="speed" title="Playback speed">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option><option value="2">2×</option>
+          <option value="4">4×</option><option value="8">8×</option>
+        </select>
+      </section>
+      <section id="controls">
+        <fieldset>
+          <legend>Runs</legend>
+          <label>Generations <input id="genFrom" type="number" min="0" /> to <input id="genTo" type="number" min="0" /></label>
+          <label>Best per generation <input id="bestK" type="number" min="0" value="0" title="0 = all" /></label>
+          <div id="stops"></div>
+        </fieldset>
+        <fieldset>
+          <legend>Color</legend>
+          <label>By <select id="colorBy">
+            <option value="generation">generation</option><option value="fitness">fitness</option>
+            <option value="max_x">max x</option><option value="rank">rank in generation</option>
+            <option value="stop">how the run ended</option><option value="single">single color</option>
+          </select></label>
+          <label>Color map <select id="colormap">
+            <option value="viridis">viridis</option><option value="plasma">plasma</option>
+            <option value="magma">magma</option>
+          </select></label>
+          <label>Background <input id="brightness" type="range" min="0.2" max="1" step="0.05" value="0.6" /></label>
+        </fieldset>
+        <fieldset>
+          <legend>Camera</legend>
+          <label>Mode <select id="cameraMode">
+            <option value="leader">follow leader</option><option value="follow">follow selected run</option>
+            <option value="group">fit all runs</option><option value="full">full level</option>
+            <option value="fixed">fixed (drag / wheel)</option>
+          </select></label>
+          <label>Zoom <input id="zoom" type="range" min="0" max="1" step="0.01" value="0.6" /></label>
+          <button id="addKeyframe">Add camera keyframe</button>
+          <button id="exportConfig">Export movie config</button>
+          <p class="hint">Click a run to follow it. Esc: back to the leader. Wheel: zoom. Drag: move.</p>
+        </fieldset>
+      </section>
+      <section id="exportBox" hidden>
+        <textarea id="configText" readonly></textarea>
+        <button id="copyConfig">Copy</button> <span id="copied"></span>
+        <p class="hint">Save as a .yaml or .json file and run: <code>uv run dkl-render-movie movie.json</code></p>
+      </section>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

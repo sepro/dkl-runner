@@ -1,0 +1,34 @@
+# Phase 5, Track A with the KONG letters: Go-Explore that also collects K, O, N, G.
+# Start: uv run dkl-goexplore-migrate goexplore_jj_001 configs/goexplore/jungle_jaunt_letters.yaml
+# Then:  uv run dkl-train-goexplore configs/goexplore/jungle_jaunt_letters.yaml
+experiment_id: goexplore_jj_002
+seed: 1
+workers: 14                  # Ryzen 7 3700X; use 2 in the cloud sandbox
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 3000
+
+level:
+  save_state: jj_start_dk
+  main_map: 0x01
+  bonus_maps: {0x28: 0, 0x33: 1}
+
+cell: {width: 32, height: 32}
+
+explore:
+  budget_genes: 50
+  hold_min: 2
+  hold_max: 16
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  # Heavy steering toward the collectibles. A cell's weight is multiplied by
+  # bonus_bit_weight per bonus room and letter_weight per KONG letter in its key.
+  bonus_bit_weight: 4.0      # goexplore_jj_001: 2.0
+  letter_weight: 2.0
+
+seed_route:
+  ga_population: ga_jj_001   # only used without a migrated archive

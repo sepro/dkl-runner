@@ -1,0 +1,15 @@
+# Phase 3, Track B: PPO on Jungle Jaunt (spec Phase 3, Section 8). Run in the GPU container.
+experiment_id: ppo_jj_001
+env:
+  save_state: jj_start_dk
+  frame_skip: 4
+  no_progress_frames: 300
+  max_steps: 5000
+  start_delay_max: 30            # random no-op frames at reset: forces reacting, not memorizing
+ppo:
+  n_envs: 14                     # RTX 4080 policy; use 12 for a CPU policy
+  total_steps: 20000000
+  checkpoint_interval: 250000
+  eval_stochastic: 32
+  eval_deterministic: 1
+  device: auto

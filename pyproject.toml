@@ -1,0 +1,51 @@
+[project]
+name = "dkl-ai"
+version = "0.1.0"
+description = "Train AI agents to play Donkey Kong Land (Game Boy) and visualize their runs"
+requires-python = ">=3.12,<3.13"
+dependencies = ["dkl-core", "dkl-agents", "dkl-movie"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+dkl-core = { workspace = true }
+dkl-agents = { workspace = true }
+dkl-movie = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "ruff>=0.8",
+  "pyright>=1.1.390",
+  "pre-commit>=4",
+  "marimo>=0.10",
+]
+
+[tool.uv]
+# The torch extras live in dkl-agents; repeat the conflict here so the root resolves cleanly.
+conflicts = [[{ package = "dkl-agents", extra = "cpu" }, { package = "dkl-agents", extra = "gpu" }]]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+# Readable if/else blocks are preferred over long ternaries.
+ignore = ["SIM108"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["dkl_core", "dkl_agents", "dkl_movie"]
+
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+include = ["packages", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: tests that run the emulator for many frames",
+  "rom: tests that need data/rom/dkl.gb",
+]

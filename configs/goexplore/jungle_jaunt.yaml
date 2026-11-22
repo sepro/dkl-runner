@@ -1,0 +1,29 @@
+# Phase 5, Track A: Go-Explore on Jungle Jaunt with the bonus rooms (spec Section 7).
+experiment_id: goexplore_jj_001
+seed: 0
+workers: 2
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 1000
+
+level:
+  save_state: jj_start_dk
+  main_map: 0x01
+  bonus_maps: {0x28: 0, 0x33: 1}   # map ID -> bit in the bonus mask
+
+cell: {width: 32, height: 32}
+
+explore:
+  budget_genes: 50
+  hold_min: 2
+  hold_max: 16
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 2.0
+
+seed_route:
+  ga_population: ga_jj_001   # start from the GA agent that completes the level

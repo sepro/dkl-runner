@@ -1,0 +1,35 @@
+[project]
+name = "dkl-core"
+version = "0.1.0"
+description = "Memory map, emulator wrapper, environment, observers and tools for the DKL AI project"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "pyboy>=2.4",
+  "gymnasium>=1.0",
+  "numpy>=2.0",
+  "polars>=1.0",
+  "pyarrow>=17",
+  "pillow>=10",
+  "pydantic>=2.7",
+  "pyyaml>=6",
+]
+
+[project.scripts]
+# Phase 1 tools (T1, T2, T3) and Phase 2 modes. See setup.md, Section 9.
+dkl-watch = "dkl_core.tools.watch:main"
+dkl-scan = "dkl_core.tools.scan:main"
+dkl-diff = "dkl_core.tools.diff:main"
+dkl-info = "dkl_core.tools.info:main"
+# Phase 2
+dkl-render = "dkl_core.capture.render:main"
+dkl-play = "dkl_core.capture.play:main"
+dkl-sweep = "dkl_core.capture.sweep:main"
+dkl-merge-backgrounds = "dkl_core.capture.merge:main"
+dkl-random-agent = "dkl_core.capture.random_agent:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dkl_core"]

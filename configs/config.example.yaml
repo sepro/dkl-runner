@@ -1,0 +1,19 @@
+# Example run configuration. Each phase adds its own sections (setup.md, Section 4).
+# Unknown keys are an error, so typos fail loudly.
+
+experiment_id: example
+
+emulator:
+  save_state: jj_start_dk        # name in data/states/
+  frame_skip: 4                  # frames each action is held (PPO); GA genes set their own
+
+parallel:
+  # Defaults for the Ryzen 7 3700X (16 threads): leave 2 for Windows, VS Code and noVNC.
+  workers: 14
+  ppo_n_envs_cpu: 12
+  ppo_n_envs_gpu: 14
+  torch_threads_per_worker: 1
+
+recorder:
+  record_every: 4                # replay frame every N emulator frames
+  capture_sprites: false         # true from Phase 3 on

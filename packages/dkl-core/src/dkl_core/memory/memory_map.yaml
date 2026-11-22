@@ -1,0 +1,237 @@
+# DKL AI memory map (Phase 1, deliverable D01).
+#
+# Single source of truth for every RAM address the project reads.
+# Code must never hard-code an address: use dkl_core.memory.MemoryMap (spec rule A02).
+#
+# status values:
+#   known      a public source gives the address, not yet tested on our ROM
+#   candidate  we think it is correct, not tested
+#   unknown    must be found with the Phase 1 tools (address is null)
+#   verified   Phase 1 test passed (record the test in `verified_by`)
+#
+# Multi-byte values: the byte order is not confirmed. Keep "unverified" until a test proves it.
+# Sources:
+#   Data Crystal RAM map: https://datacrystal.tcrf.net/wiki/Donkey_Kong_Land/RAM_map
+#   Data Crystal notes:   https://datacrystal.tcrf.net/wiki/Donkey_Kong_Land/Notes
+
+rom:
+  name: "Donkey Kong Land (USA, Europe) (SGB Enhanced)"
+  # Fill in after the first run of `uv run dkl-info`. The emulator refuses other ROMs once set.
+  sha1: "4e6d8f085ca197479d59912c1d58e4f3b40c28ac"
+
+variables:
+  active_kong:
+    id: V01
+    address: 0xC64E
+    size: 1
+    status: verified
+    required: true
+    values: {0x00: donkey_kong, 0x01: diddy_kong}
+    notes: "0x00 at the Jungle Jaunt start. Changes to 0x01 about 123 frames after a hit with a partner. Writing 0x01 makes Diddy the active Kong. SELECT does not switch Kongs in this game."
+    verified_by: "tests/core/test_stop_conditions.py::test_enemy_hit_with_partner_switches_to_diddy"
+    source: Data Crystal RAM map
+
+  lives:
+    id: V02
+    address: 0xC66D
+    size: 1
+    status: verified
+    required: true
+    notes: "Drops ~130 frames after an enemy hit (state 0x25), and at once on a pit fall."
+    verified_by: "tests/core/test_stop_conditions.py (enemy and pit)"
+    source: Data Crystal RAM map
+
+  location:
+    id: V03
+    address: 0xC29A
+    size: 1
+    status: verified
+    required: true
+    notes: "0x01 = Jungle Jaunt. Reads 0x00 on the world map and for one frame after a pit death, 0x0E (file select) after the level end. Full list in Data Crystal notes."
+    verified_by: "tests/core/test_stop_conditions.py::test_start_state_is_donkey_kong_on_jungle_jaunt"
+    source: Data Crystal RAM map
+
+  player_x:
+    id: V04
+    address: 0xC603
+    size: 3
+    byte_order: little
+    scale: 256          # value / 256 = world pixels
+    status: verified
+    required: true
+    notes: "Player structure at 0xC600 (state +0, x +3, y +6). Not object slot 0. Writing it teleports DK; the camera follows."
+    verified_by: "tests/core/test_addresses.py::test_walking_right_increases_player_x"
+    source: Phase 1 scan (procedure P2)
+
+  player_y:
+    id: V05
+    address: 0xC606
+    size: 3
+    byte_order: little
+    scale: 256
+    status: verified
+    required: true
+    notes: "Larger value = lower on screen. Standing on the first ground: 304 px."
+    verified_by: "tests/core/test_addresses.py::test_player_stays_on_screen"
+    source: Phase 1 scan (procedure P2)
+
+  player_state:
+    id: V06
+    address: 0xC600
+    size: 1
+    status: verified
+    required: true
+    verified_by: "tests/core/test_addresses.py::test_jump_sets_jump_state, tests/core/test_stop_conditions.py"
+    values:
+      0x15: file_select_cursor
+      0x16: riding_expresso
+      0x17: riding_rambi
+      0x1E: finishing_level
+      0x1F: spawning_at_checkpoint
+      0x20: partner_took_over        # observed: 128 frames after the switch (invulnerable phase)
+      0x21: switching_characters
+      0x22: swimming                 # observed: whole bonus room 0x33 (an underwater room)
+      0x23: climbing_rope            # observed: hidden rope 7 pulls the Kong into bonus room 0x28
+      0x24: carrying_object          # observed: DK holds the DK barrel overhead
+      0x25: dying
+      0x26: crouching
+      0x27: rolling
+      0x28: standing_walking_running
+      0x29: jumping
+    notes: "Phase 5 observed: 0x17 riding Rambi (after a jump onto the freed Rambi), 0x22 in bonus room 0x33, 0x23 on the hidden rope. Observed: 0x28 stand/walk, 0x29 jump/fall, 0x26 crouch, 0x27 roll, 0x24 carry, 0x25 hit (with or without partner), 0x20 after a partner takes over, 0x1E exit touched. A pit fall does NOT set 0x25. 0xC632 holds a copy."
+    source: "Values: Data Crystal notes. Address: Phase 1 scan (procedure P3)"
+
+  partner_present:
+    id: V07
+    address: 0xC65D
+    size: 1
+    status: verified
+    required: true
+    values: {0x00: no_partner, 0x01: partner}
+    notes: "Set to 1 when the DK barrel (under the snake platform, x=452) is carried and thrown. Back to 0 when the partner takes over after a hit. Writing 1 gives DK a partner."
+    verified_by: "tests/core/test_stop_conditions.py::test_enemy_hit_with_partner_switches_to_diddy, test_partner_flag_controls_the_switch"
+
+  camera_x:
+    id: V08
+    address: 0xFFA8
+    size: 2
+    byte_order: little
+    status: verified
+    required: true
+    notes: "In HRAM. camera_x mod 256 == SCX on every frame. Max 3839 on Jungle Jaunt (level width 4000 - 160 - 1)."
+    verified_by: "tests/core/test_addresses.py::test_camera_matches_hardware_scroll"
+
+  camera_y:
+    id: V09
+    address: 0xFFAB
+    size: 2
+    byte_order: little
+    status: verified
+    required: true
+    notes: "In HRAM. camera_y mod 256 == SCY. (0xFFAA is something else.)"
+    verified_by: "tests/core/test_addresses.py::test_camera_matches_hardware_scroll"
+
+  in_bonus_room:
+    id: V10
+    address: 0xCAAC
+    size: 1
+    status: candidate
+    required: false
+    notes: "Bonus exit destination. 0x00 when not in a bonus room. Phase 5: reads 2 inside both Jungle Jaunt bonus rooms, 0 on the main map before and after. V03 is the main signal; use this as a cross-check."
+    source: Data Crystal RAM map, Phase 5 research
+
+  clock_minutes:
+    id: V19
+    address: 0xCAF4
+    size: 1
+    status: candidate
+    required: false
+    notes: "In-game clock, minutes. Does NOT reset at the level start (save state jj_start_dk reads 0:06). Not usable as a level timer without a start offset."
+    source: Phase 5 research (R01)
+
+  clock_seconds:
+    id: V20
+    address: 0xCAF5
+    size: 1
+    status: candidate
+    required: false
+    notes: "In-game clock, seconds 0 to 59, +1 each 60 frames. Rolls over into V19."
+    source: Phase 5 research (R01)
+
+  frame_counter:
+    id: V21
+    address: 0xC376
+    size: 2
+    byte_order: little
+    status: candidate
+    required: false
+    notes: "Free-running counter, +1 each frame during play. Use the difference to cross-check the level frames that the env counts."
+    source: Phase 5 research (R01)
+
+  kong_letters:
+    id: V22
+    address: 0xC77B
+    size: 1
+    status: verified
+    required: false
+    values: {0x80: K, 0x40: O, 0x20: N, 0x10: G}
+    notes: "KONG letters collected in this level, bits 7 to 4 = K, O, N, G (the bit belongs to the letter, not to the pickup order). The bit is set 32 frames after the touch (end of the pickup animation). 0x00 at jj_start_dk. Jungle Jaunt letters (object 0x55B7): K (1536, 352), O (2216, 368), N (3192, 280), G (3712, 368). The low bits are not letters: mask with 0xF0."
+    verified_by: "tests/core/test_kong_letters.py"
+    source: Phase 5 research (RAM bit diff over teleport touches in orders KONG, GNOK and NKOG)
+
+  buttons:
+    id: V11
+    address: 0xCA03
+    size: 1
+    status: known
+    required: false
+    source: Data Crystal RAM map
+
+  player_invulnerability:
+    id: V18
+    address: null
+    size: 1
+    status: unknown
+    required: false
+    notes: "The guess 0xC0CF was wrong: object slot 0 is not the player. After a partner takes over, player_state is 0x20 for 128 frames (likely the invulnerable phase). Workaround for sweeps: write player_state back to 0x28 when it becomes 0x25 (works for enemies, not for pits)."
+
+  scx:
+    id: V17a
+    address: 0xFF43
+    size: 1
+    status: known
+    required: false
+    notes: "Hardware scroll X. Wraps at 256. Cross-check only."
+    source: Game Boy hardware
+
+  scy:
+    id: V17b
+    address: 0xFF42
+    size: 1
+    status: known
+    required: false
+    notes: "Hardware scroll Y. Wraps at 256. Cross-check only."
+    source: Game Boy hardware
+
+# Enemies and items (not the player). Verified layout: x at +0xB4, y at +0xB7.
+# The update function pointer (+0xEE) identifies the object type, e.g. 0x616E = coin, 0x3904 = level exit spiral.
+# Phase 5: 0x4A66 = Rambi crate, 0x4478 = Rambi (free or ridden), 0x513F = hidden rope 7 (appears after a
+# high landing at x 2022..2052), 0x0D25 = breakable wall to bonus room 0x33 (x 3380). See KNOWN_OBJECT_TYPES.
+object_table:
+  base: 0xC000
+  slot_size: 0x100
+  slots: 8
+  fields:
+    x: {offset: 0xB4, size: 3, scale: 256}
+    y: {offset: 0xB7, size: 3, scale: 256}
+    invulnerability_timer: {offset: 0xCF, size: 1}
+    first_tile_index: {offset: 0xD9, size: 1}
+    tile_count: {offset: 0xD5, size: 1}
+    update_function: {offset: 0xEE, size: 2}
+
+player:
+  base: 0xC600   # state +0, x +3 (3 bytes LE, /256), y +6 (3 bytes LE, /256)
+
+regions:
+  level_map: {start: 0xCC00, notes: "Decompressed metatile map of the current level"}
+  wram: {start: 0xC000, end: 0xDFFF}
