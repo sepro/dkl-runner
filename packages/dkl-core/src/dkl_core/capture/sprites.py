@@ -92,6 +92,8 @@ def read_player_sprite(
         opaque = pixels != 0
         target[opaque] = pixels[opaque]
     rows, cols = np.nonzero(image)
+    if rows.size == 0:
+        return None  # every pixel transparent (seen on Freezing Fun); nothing to draw
     top, left = int(rows.min()), int(cols.min())
     image = image[top : rows.max() + 1, left : cols.max() + 1].copy()
     flipped = entries[0][4] if entries else False

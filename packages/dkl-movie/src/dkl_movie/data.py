@@ -110,7 +110,11 @@ class Scene:
         for panel in self.panels:
             x0, y0, x1, y1 = (v - o for v, o in zip(panel.rect, (ox, oy, ox, oy), strict=True))
             ex, ey = panel.entry[0] - ox, panel.entry[1] - oy
-            draw.line((ex, ey, (x0 + x1) / 2, y0), fill=FRAME_COLOR, width=3)
+            # The link ends at the panel side that faces the map: the top for a panel under the
+            # map, the left side for a panel beside it (tall levels).
+            beside = x0 > ex and y0 < ey < y1 + 400
+            end = (x0, (y0 + y1) / 2) if beside else ((x0 + x1) / 2, y0)
+            draw.line((ex, ey, *end), fill=FRAME_COLOR, width=3)
             draw.ellipse((ex - 8, ey - 8, ex + 8, ey + 8), outline=FRAME_COLOR, width=3)
             draw.rectangle((x0 - 3, y0 - 3, x1 + 2, y1 + 2), outline=FRAME_COLOR, width=3)
         return np.asarray(image)
@@ -121,21 +125,36 @@ def load_scene(root: Path, config: DataConfig) -> Scene:
     if not config.panels:
         return Scene(main, config.map_id)
     mx0, my0, mx1, my1 = main.world_bounds
-    top = my1 + config.panel_gap
-    placed: list[tuple[PanelConfig, Background, int]] = []
-    right_edge = mx0
-    for panel in sorted(config.panels, key=lambda p: p.entry[0]):
-        background = load_background(root, panel.map_id)
-        width = background.indices.shape[1]
-        # Centre the panel under its entrance, inside the main map's width, without overlap.
-        left = int(min(max(panel.entry[0] - width / 2, right_edge), mx1 - width))
-        placed.append((panel, background, left))
-        right_edge = left + width + config.panel_gap
-    height = max(b.indices.shape[0] for _, b, _ in placed) + 8  # room for the panel frame
-    indices = np.full(((top - my0) + height, mx1 - mx0), UNCOVERED, np.uint8)
-    indices[: main.indices.shape[0]] = main.indices
+    gap = config.panel_gap
+    rooms = [(panel, load_background(root, panel.map_id)) for panel in config.panels]
+    # (panel, background, left, top) in composite world px, never overlapping.
+    placed: list[tuple[PanelConfig, Background, int, int]] = []
+    if (my1 - my0) > 2 * (mx1 - mx0):
+        # A tall level (level 4, the masts): panels in a column right of the map, each at the
+        # height of its entrance. Under a 512 px wide map, two rooms did not fit side by side.
+        left = mx1 + gap
+        bottom = my0
+        for panel, background in sorted(rooms, key=lambda r: r[0].entry[1]):
+            h = background.indices.shape[0]
+            top = int(max(panel.entry[1] - h / 2, bottom, my0))
+            placed.append((panel, background, left, top))
+            bottom = top + h + gap
+    else:
+        # A wide level: panels in a row under the map, centred under their entrances. The
+        # composite gets wider than the map when the panels do not fit under it.
+        top = my1 + gap
+        right_edge = mx0
+        for panel, background in sorted(rooms, key=lambda r: r[0].entry[0]):
+            width = background.indices.shape[1]
+            left = int(max(min(panel.entry[0] - width / 2, mx1 - width), right_edge, mx0))
+            placed.append((panel, background, left, top))
+            right_edge = left + width + gap
+    x1 = max([mx1] + [left + b.indices.shape[1] for _, b, left, _ in placed])
+    y1 = max([my1] + [top + b.indices.shape[0] + 8 for _, b, _, top in placed])  # frame room
+    indices = np.full((y1 - my0, x1 - mx0), UNCOVERED, np.uint8)
+    indices[: main.indices.shape[0], : main.indices.shape[1]] = main.indices
     panels = []
-    for panel, background, left in placed:
+    for panel, background, left, top in placed:
         h, w = background.indices.shape
         row, column = top - my0, left - mx0
         indices[row : row + h, column : column + w] = background.indices
@@ -179,7 +198,7 @@ def _attributes(run_folder: Path) -> dict[tuple[int, int], dict]:
     out: dict[tuple[int, int], dict] = {}
     for path in sorted((run_folder / "actions").glob("gen_*.parquet")):
         table = pl.read_parquet(path)
-        wanted = ["generation", "individual_id", "fitness", "max_x", "stop", "bonus_mask"]
+        wanted = ["generation", "individual_id", "fitness", "max_x", "stop", "bonus_mask", "frames"]
         table = table.select([c for c in wanted if c in table.columns])
         for row in table.iter_rows(named=True):
             out[(row["generation"], row["individual_id"])] = row
@@ -253,6 +272,9 @@ def load_runs(config: DataConfig, selection: SelectionConfig) -> list[Run]:
                     "max_x": float(rows["x"].max()),  # type: ignore[arg-type]
                     "stop": stops[-1] if stops else None,
                     "bonus_mask": attrs.get("bonus_mask"),
+                    "finish_seconds": (
+                        attrs["frames"] / 60 if attrs.get("frames") is not None else None
+                    ),
                 },
             )
         )

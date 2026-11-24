@@ -36,16 +36,22 @@ METATILE = 32
 
 
 def level_rows(level: np.ndarray, width: int) -> int:
-    """Number of map rows: up to the first all-zero row after the map content.
+    """Number of map rows: up to the first row after the map content that is not full.
 
-    Bonus room 0x28 starts with an all-zero row (empty space above the room), so leading
+    Every map row seen so far has a non-zero metatile in every column (maps 0x00, 0x01, 0x28,
+    0x33). After the map, RAM can hold other data with some non-zero bytes: on Freezing Fun
+    (0x00) rows 11 to 17 are 4 to 30% non-zero, and an "any non-zero" rule rendered them as
+    junk. Bonus room 0x28 starts with an all-zero row (empty space above the room), so leading
     zero rows are part of the map and do not end it.
     """
     rows = len(level) // width
     seen_content = False
     for r in range(rows):
-        if level[r * width : (r + 1) * width].any():
+        row = level[r * width : (r + 1) * width]
+        if row.all():
             seen_content = True
+        elif not seen_content and not row.any():
+            continue
         elif seen_content:
             return r
     return rows

@@ -20,6 +20,9 @@ With --polish CATEGORY (needs `uv run dkl-goexplore-replays --polish CATEGORY` f
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
 from pathlib import Path
 
 from dkl_movie.config import JUNGLE_JAUNT_PANELS, MovieConfig
@@ -29,8 +32,34 @@ from dkl_movie.render import MovieRenderer
 PANELS = [p.model_dump() for p in JUNGLE_JAUNT_PANELS]
 
 
+def _level(experiment: str) -> dict | None:
+    """level.json of the Go-Explore run (written by dkl-goexplore-assets), if there is one.
+
+    Derived runs (<run>_iterbest, <run>_polish3) use the level file of their base run.
+    """
+    base = re.sub(r"_(iterbest|polish\d+)$", "", experiment)
+    root = Path(os.environ.get("DKL_DATA", Path.cwd() / "data"))
+    path = root / "runs" / base / "level.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def data(experiment: str, source: str) -> dict:
-    return {"experiment_id": experiment, "source": source, "panels": PANELS}
+    level = _level(experiment)
+    if level is None:  # Jungle Jaunt runs from Phase 5
+        return {"experiment_id": experiment, "source": source, "panels": PANELS}
+    panels = [{"map_id": p["map_id"], "entry": p["entry"]} for p in level["panels"]]
+    return {
+        "experiment_id": experiment,
+        "source": source,
+        "map_id": level["main_map"],
+        "panels": panels,
+    }
+
+
+def full_mask(experiment: str) -> int:
+    """Bonus mask with every bonus room of the level."""
+    level = _level(experiment)
+    return 3 if level is None else (1 << len(level["panels"])) - 1
 
 
 def best_routes(experiment: str, out: Path, speed: float = 1.5) -> Path:
@@ -58,7 +87,7 @@ def best_routes(experiment: str, out: Path, speed: float = 1.5) -> Path:
 def follow_both(experiment: str, out: Path) -> Path | None:
     probe = MovieConfig.model_validate({"data": data(experiment, "best")})
     runs = load_runs(probe.data, probe.selection)
-    both = [r for r in runs if r.attributes.get("bonus_mask") == 3]
+    both = [r for r in runs if r.attributes.get("bonus_mask") == full_mask(experiment)]
     if not both:
         return None
     config = MovieConfig.model_validate(
@@ -97,7 +126,7 @@ def race(experiment: str, out: Path, zoom: float = 2.0) -> Path | None:
     best = load_runs(best_config.data, best_config.selection)
     archive_config = MovieConfig.model_validate({"data": data(experiment, "replays")})
     runs = best + load_runs(archive_config.data, archive_config.selection)
-    both = [r for r in best if r.attributes.get("bonus_mask") == 3]
+    both = [r for r in best if r.attributes.get("bonus_mask") == full_mask(experiment)]
     if not both:
         return None
     target = min(both, key=lambda r: r.last_frame).key
@@ -158,6 +187,79 @@ def polish_generations(experiment: str, category: int, out: Path) -> Path | None
     return MovieRenderer(config, runs=runs).render(progress=False)
 
 
+def iteration_best(experiment: str, out: Path) -> Path | None:
+    """The best run of each Go-Explore iteration, from the first complete route on.
+
+    All runs start together, coloured by iteration; the camera follows the fastest one.
+    Needs `uv run dkl-goexplore-replays <config> --iteration-best N` first.
+    """
+    movie_experiment = f"{experiment}_iterbest"
+    probe = MovieConfig.model_validate({"data": data(movie_experiment, "replays")})
+    runs = load_runs(probe.data, probe.selection)
+    finished = [r for r in runs if r.attributes.get("stop") == "S05"]
+    if not finished:
+        return None
+    target = max(finished, key=lambda r: float(r.attributes.get("fitness") or 0)).key
+    first = min(int(r.attributes.get("generation") or 0) for r in runs)
+    last = max(int(r.attributes.get("generation") or 0) for r in runs)
+    config = MovieConfig.model_validate(
+        {
+            "data": data(movie_experiment, "replays"),
+            "color": {"attribute": "generation", "colormap": "viridis", "opacity": 0.85},
+            "camera": {
+                "mode": "follow",
+                "target": target,
+                "zoom": 3,
+                "smoothing": 0.25,
+                "others_opacity_when_following": 0.7,
+            },
+            "overlays": {
+                "title": f"Best agent of each iteration ({len(runs)} runs, iterations "
+                f"{first} to {last}, colour = iteration); camera follows the fastest",
+                "death_marker_seconds": 1.5,
+            },
+            "output": {"width": 1536, "height": 864, "speed": 1.0, "file": str(out), "crf": 26},
+        }
+    )
+    return MovieRenderer(config, runs=runs).render(progress=False)
+
+
+def race_finish_time(experiment: str, out: Path, title: str = "") -> Path | None:
+    """All recorded iteration-best runs start together, coloured by finish time.
+
+    Red-yellow-green (RdYlGn reversed): the fastest finish is green, the slowest red. The camera
+    follows the fastest finish. Needs `uv run dkl-goexplore-replays <config> --iteration-best N`.
+    """
+    movie_experiment = f"{experiment}_iterbest"
+    probe = MovieConfig.model_validate({"data": data(movie_experiment, "replays")})
+    runs = [r for r in load_runs(probe.data, probe.selection) if r.attributes.get("stop") == "S05"]
+    if not runs:
+        return None
+    target = min(runs, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))
+    best = float(target.attributes.get("finish_seconds") or 0)
+    config = MovieConfig.model_validate(
+        {
+            "data": data(movie_experiment, "replays"),
+            "color": {"attribute": "finish_seconds", "colormap": "RdYlGn_r", "opacity": 0.9},
+            "camera": {
+                "mode": "follow",
+                "target": target.key,
+                "zoom": 3,
+                "smoothing": 0.25,
+                "others_opacity_when_following": 0.8,
+            },
+            "overlays": {
+                "title": title
+                or f"{len(runs)} agents that complete the level, colour = finish time "
+                f"(green fastest {best:.1f} s); camera follows the fastest",
+                "death_marker_seconds": 1.5,
+            },
+            "output": {"width": 1536, "height": 864, "speed": 1.0, "file": str(out), "crf": 26},
+        }
+    )
+    return MovieRenderer(config, runs=runs).render(progress=False)
+
+
 def _top_count(runs: list) -> int:
     per_generation: dict[int, int] = {}
     for run in runs:
@@ -173,9 +275,19 @@ def main() -> None:
     parser.add_argument("experiment_id")
     parser.add_argument("--out-dir", type=Path)
     parser.add_argument("--polish", type=int, help="only the polish movie of this category")
+    parser.add_argument("--iteration-best", action="store_true", help="only that movie")
+    parser.add_argument(
+        "--race-finish-time", action="store_true", help="only the race coloured by finish time"
+    )
     args = parser.parse_args()
     root = data_root(MovieConfig.model_validate({"data": data(args.experiment_id, "best")}).data)
     out_dir = args.out_dir or root / "movies" / args.experiment_id
+    if args.race_finish_time:
+        print(race_finish_time(args.experiment_id, out_dir / "race_finish_time.mp4"))
+        return
+    if args.iteration_best:
+        print(iteration_best(args.experiment_id, out_dir / "iteration_best.mp4"))
+        return
     if args.polish is not None:
         out = out_dir / f"polish{args.polish}_generations.mp4"
         print(polish_generations(args.experiment_id, args.polish, out))

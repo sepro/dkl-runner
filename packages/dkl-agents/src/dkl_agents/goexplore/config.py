@@ -20,6 +20,24 @@ class LevelConfig(StrictModel):
     main_map: int = 0x01
     # Bonus map ID -> bit in the bonus mask. A return from that map to the main map sets the bit.
     bonus_maps: dict[int, int] = {0x28: 0, 0x33: 1}
+    # True: the bonus maps are not known in advance. Any other map is allowed; the trainer gives
+    # each new map the next free bit (Archive.bonus_maps). Nobody needs to research the secrets
+    # by hand, and the agents get no hint where they are.
+    discover_bonus_maps: bool = False
+    # True: a room left by falling below its floor is failed, and its bit is not set. In this
+    # game a fall out of a bonus room returns the Kong to the main map like a real exit. Found on
+    # levels 3 and 4: the best routes fell out of rooms 0x26 and 0x23 and still got the bit.
+    fall_fails_room: bool = False
+    # True (needs fall_fails_room): a fall out of a bonus room ends the run (S13), like a death.
+    # Once a room is entered, completing it is the only way on; a run that failed the room only
+    # explores routes that cannot reach 100%. (User suggestion, level 4.)
+    room_fall_ends_run: bool = False
+    # True: a finish counts only if every known bonus room was completed. Once a room is known,
+    # a route that skips it (or fails it) is not a result. (User rule, level 4: the goal is 100%.)
+    require_all_rooms: bool = False
+    # True: the same for the KONG letters: a finish counts only if it has every letter seen in
+    # any archive cell so far. (User rule, level 4.)
+    require_all_letters: bool = False
 
 
 class ExploreConfig(StrictModel):
@@ -41,11 +59,28 @@ class SelectionConfig(StrictModel):
     bonus_bit_weight: float = 2.0
     # The same for each KONG letter in the cell key. 1.0 = letters get no extra exploration.
     letter_weight: float = 1.0
+    # The same for cells inside a bonus room (any map but the main map). 1.0 = off.
+    room_weight: float = 1.0
+    # Weight factor (times_seen + 1) ** -seen_power: favour cells that runs rarely pass through.
+    # Added on level 4: the whole map was covered but one KONG letter was never touched.
+    seen_power: float = 0.0
+    # Share of each iteration's runs that start in a bonus room: in rooms no cell has completed
+    # yet, or in all rooms once every room is completed. 0.0 = off (weights only).
+    room_share: float = 0.0
+    # The share once every room has been completed by some cell (None = room_share). Then the
+    # runs are needed for speed along the whole route, most of which is outside the rooms.
+    room_share_done: float | None = None
+    # Weight factor for cells where the Kong rides an animal buddy. Buddies are often needed for
+    # bonus rooms (Rambi wall on Jungle Jaunt, Expresso in level 4 room 0x23). 1.0 = off.
+    animal_weight: float = 1.0
 
 
 class SeedConfig(StrictModel):
     # Action list (genes) that seeds the archive, e.g. the best GA genome. Empty: one random run.
     ga_population: str | None = "ga_jj_001"  # run folder with population.json (elite 0 = best)
+    # Or: a Go-Explore run whose best finish seeds the archive. Its discovered bonus maps are
+    # copied too, so the seed route replays through the rooms (e.g. a re-run with other cells).
+    route_from: str | None = None
 
 
 class PolishConfig(StrictModel):

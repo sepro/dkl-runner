@@ -1,0 +1,38 @@
+# Phase 6: level 4 re-run with 16 px cells, seeded with the best route of goexplore_l4_001.
+# The bonus rooms are not researched by hand: discover_bonus_maps gives each new map a bonus bit
+# when a run first reaches it. Letters and bonus rooms are in the cell key and the ranking.
+# Start: uv run dkl-train-goexplore configs/goexplore/level4.yaml  (no GA seed: the GA fitness is max X, useless on a vertical level)
+experiment_id: goexplore_l4_002
+seed: 5
+workers: 14
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 100000       # stopped by hand (deadline 06:00)
+
+level:
+  save_state: l4_start_dk_partner
+  main_map: 0x0B
+  bonus_maps: {}
+  discover_bonus_maps: true
+
+cell: {width: 16, height: 16}   # goexplore_l4_001 (32 px) visited every cell but never touched G
+
+explore:
+  actions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]  # 13 to 17 from iteration ~2630 (diagonal climbing, no G before)
+  budget_genes: 80           # from iteration ~2630 (was 50)
+  hold_min: 2
+  hold_max: 16
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 4.0      # JJ: 2.0 found both rooms, 4.0 used with letters
+  letter_weight: 2.0
+  room_weight: 60.0         # from iteration ~700 (was 20): room 0x23 is only covered left of its gap
+  seen_power: 1.0           # from iteration ~2630 (0.5 from 1560; G never touched)
+
+seed_route:
+  ga_population: null
+  route_from: goexplore_l4_001  # best finish (both rooms + KON) and its bonus maps

@@ -1,0 +1,29 @@
+# Phase 6: GA on Freezing Fun (level 2, map 0x00), same recipe as Jungle Jaunt (STRATEGY.md 3).
+# Start state: natural gameplay after a Jungle Jaunt finish, DK active, Diddy in reserve.
+# A hit sets player_state 0x25 (S03) with or without a partner, so the partner changes nothing.
+experiment_id: ga_ff_001
+env:
+  save_state: ff_start_dk_partner
+  no_progress_frames: 300        # S06: 5 seconds without a new maximum X
+  max_steps: 20000
+  stop_conditions: [S01, S02, S03, S04, S05, S06, S07, S08]
+parallel:
+  workers: 14
+recorder:
+  record_every: 4
+  capture_sprites: true
+fitness:
+  finish_x: 7000.0               # map is 6784 px wide; a fixed X above any reachable X
+mutation:
+  calm_factor: 0.02              # keep the part that works (measured on JJ: 0.25 broke most children)
+  always_focus_mutation: true
+  extend: 1.0                    # always extend a genome the run used up
+  stall_boost: 1.0               # off: on JJ the boost cut finishing runs from 35 to 10 per generation
+evolution:
+  population: 100
+  elite: 5
+  tournament: 4
+  crossover_rate: 0.2            # measured on JJ: 0.5 joined unrelated timelines too often
+  max_generations: 2000
+  stall_generations: 50
+  seed: 0

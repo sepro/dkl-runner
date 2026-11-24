@@ -12,15 +12,28 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from dkl_core import paths
+from dkl_core.capture.render import (
+    LEVEL_MAP,
+    LEVEL_MAP_END,
+    METATILE,
+    ORIGIN_PX,
+    WIDTH_TABLE,
+    level_rows,
+)
 from dkl_core.emu import DKLEmulator
-from dkl_core.env.actions import DEFAULT_ACTIONS
+from dkl_core.env.actions import TAPPED_A, buttons_at
 
 from .config import CellConfig, LevelConfig
 
 Gene = tuple[int, int]  # (action ID, hold frames)
 
 DYING, CARRYING, RIDING_RAMBI, FINISHING = 0x25, 0x24, 0x17, 0x1E
+RIDING_EXPRESSO = 0x16
+# Animal buddy -> value of the cell key's `rambi` field (the name is kept so older archives load).
+ANIMALS = {RIDING_RAMBI: 1, RIDING_EXPRESSO: 2}
 ALL_BUTTONS = ("a", "b", "down", "left", "right", "select", "start", "up")
 
 
@@ -31,7 +44,7 @@ class CellKey:
     row: int
     bonus_mask: int
     carry: int
-    rambi: int
+    rambi: int  # animal buddy ridden: 0 none, 1 Rambi, 2 Expresso (ANIMALS)
     # KONG letters collected, bits 3 to 0 = K, O, N, G. In the key for the same reason as the
     # bonus mask: a slower route that took a letter must not lose its cell to a faster route
     # that skipped it. The default keeps archives pickled before the field existed loadable.
@@ -83,6 +96,10 @@ class Runner:
         self.emulator = DKLEmulator(window="null")
         self.start_state = paths.state_path(level.save_state).read_bytes()
         self.pressed: set[str] = set()
+        # The trainer replaces this with the archive's map list when the maps are discovered.
+        self.bonus_maps: dict[int, int] = dict(level.bonus_maps)
+        self.room_floors: dict[int, float] = {}  # map ID -> world y of the bottom of the room
+        self.rom = np.frombuffer(self.emulator.rom.read_bytes(), np.uint8)
 
     # --- emulator helpers ---------------------------------------------------------------
 
@@ -101,8 +118,8 @@ class Runner:
         self.emulator.pyboy.save_state(buffer)
         return buffer.getvalue()
 
-    def hold(self, action: int) -> None:
-        wanted = set(DEFAULT_ACTIONS[action])
+    def hold(self, action: int, step: int = 0) -> None:
+        wanted = set(buttons_at(action, step))  # IDs 0 to 7 = DEFAULT_ACTIONS
         # Sorted: the order of presses in one frame changes the game (measured), and set order
         # changes with the Python hash seed, so an unsorted loop is not reproducible.
         for button in sorted(self.pressed - wanted):
@@ -117,6 +134,18 @@ class Runner:
     def position(self) -> tuple[float, float]:
         return self.read("player_x") / 256, self.read("player_y") / 256
 
+    def room_floor(self, map_id: int) -> float:
+        """World y of the bottom edge of the loaded map (cached; read while inside the map)."""
+        if map_id not in self.room_floors:
+            width = int(self.rom[WIDTH_TABLE + map_id])
+            memory = self.emulator.pyboy.memory
+            level = np.array(memory[LEVEL_MAP:LEVEL_MAP_END], np.uint8)
+            rows = level_rows(level, width)
+            if rows > 32:  # not loaded yet (a half-loaded map has hundreds of rows)
+                return float("inf")
+            self.room_floors[map_id] = ORIGIN_PX + rows * METATILE
+        return self.room_floors[map_id]
+
     def letters(self) -> int:
         # V22 keeps the letters in bits 7 to 4; the low bits are something else.
         return self.read("kong_letters") >> 4
@@ -130,7 +159,10 @@ class Runner:
             row=int(y) // self.cell.height,
             bonus_mask=bonus_mask,
             carry=int(state == CARRYING),
-            rambi=int(state == RIDING_RAMBI),
+            # Without the animal in the key, a cell reached riding and the same cell reached on
+            # foot are one cell, and the faster (usually on foot) arrival replaces the ridden one.
+            # Found with Rambi on Jungle Jaunt and with Expresso on level 4 (room 0x23).
+            rambi=ANIMALS.get(state, 0),
             letters=self.letters(),
         )
 
@@ -159,7 +191,7 @@ class Runner:
         replays that only need the outcome.
         """
         self.load(start_state if start_state is not None else self.start_state)
-        allowed = {self.level.main_map, *self.level.bonus_maps}
+        allowed = {self.level.main_map, *self.bonus_maps}
         lives, kong = self.read("lives"), self.read("active_kong")
         partner = self.read("partner_present")
         mask = start_mask
@@ -170,10 +202,20 @@ class Runner:
         last_new_cell = frames
         previous_map = self.read("location")
         previous_state = self.read("player_state")
+        # Last y in the current bonus room. Set from the loaded state too: a saved room state can
+        # be the room's last frame, so the first tick is already back on the main map. (Found on
+        # level 4: runs from such states kept the bit after a fall; the replay check refused them.)
+        room_y = 0.0
+        if previous_map != self.level.main_map:
+            room_y = self.position()[1]
+            if self.level.fall_fails_room and previous_map not in self.room_floors:
+                self.room_floor(previous_map)
 
         for action, hold in genes:
             self.hold(action)
             for step in range(hold):
+                if step and action in TAPPED_A:
+                    self.hold(action, step)  # press or release A for this frame
                 self.emulator.tick(1, render=False)
                 frames += 1
                 if on_frame is not None:
@@ -183,8 +225,29 @@ class Runner:
                 stop = self._stop(
                     map_id, state, previous_map, previous_state, allowed, lives, kong, partner
                 )
-                if map_id == self.level.main_map and previous_map in self.level.bonus_maps:
-                    mask |= 1 << self.level.bonus_maps[previous_map]
+                if map_id != self.level.main_map:
+                    room_y = self.position()[1]
+                    # Read the room's size on every room frame until it is known: a run can start
+                    # from a saved state deep inside the room. The map is decompressed during the
+                    # fade-in (complete after about 40 frames, measured on 5 rooms); a half-loaded
+                    # map has hundreds of rows and is rejected by room_floor.
+                    if self.level.fall_fails_room and map_id not in self.room_floors:
+                        self.room_floor(map_id)
+                if map_id == self.level.main_map and previous_map != map_id:
+                    fell = (
+                        self.level.fall_fails_room
+                        and previous_map in self.room_floors
+                        and room_y >= self.room_floors[previous_map]
+                    )
+                    if previous_map in self.bonus_maps:
+                        if not fell:
+                            mask |= 1 << self.bonus_maps[previous_map]
+                        elif self.level.room_fall_ends_run and not stop:
+                            stop = "S13"  # fell out of a bonus room
+                    elif not stop:
+                        # A return from a map without a bit yet: the trainer registers the map
+                        # from this run's cells, and later runs from the room get the bit.
+                        stop = "S12"
                 previous_map, previous_state = map_id, state
 
                 if stop == "S05":
@@ -231,7 +294,7 @@ class Runner:
             return "S01"
         if partner and not self.read("partner_present"):
             return "S02"
-        if map_id not in allowed:
+        if map_id not in allowed and not self.level.discover_bonus_maps:
             return "S08"
         # Spec O04: a Rambi hit was not observed; until then, losing Rambi on the main map
         # counts as a hit. The wall entry changes the map on the same frame, so it is not hit.
@@ -241,6 +304,9 @@ class Runner:
             and map_id == previous_map == self.level.main_map
         ):
             return "S03"
+        # No such rule for Expresso: losing an animal buddy is not a death (the Kong carries on),
+        # and on level 4 the Kong must leave Expresso after room 0x23. A rule that counted it as
+        # a hit stopped all 60 test runs from the only cells with both rooms and KONG.
         return None
 
     def _finish(self, result: RunResult, stop: str, frames: int, mask: int) -> RunResult:

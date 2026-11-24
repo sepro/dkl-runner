@@ -55,9 +55,10 @@ class MovieTypeConfig(Strict):
 
 
 class ColorConfig(Strict):
-    attribute: Literal["generation", "fitness", "max_x", "rank", "stop", "single", "bonus_mask"] = (
-        "generation"
-    )
+    # finish_seconds: level frames of the run / 60 (Go-Explore replays record them).
+    attribute: Literal[
+        "generation", "fitness", "max_x", "rank", "stop", "single", "bonus_mask", "finish_seconds"
+    ] = "generation"
     colormap: str = "viridis"
     value_range: tuple[float, float] | None = None
     single_color: str = "#ff5252"

@@ -8,7 +8,9 @@ import random
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import SelectionConfig
+from dkl_core import paths
+
+from .config import GoExploreConfig, SelectionConfig
 from .runner import Arrival, CellKey, Gene
 
 
@@ -37,16 +39,26 @@ class Finish:
 def category(bonus_mask: int, letters: int) -> int:
     """One id per (bonus mask, KONG letters) pair: the key of `Archive.finishes`.
 
-    Routes without letters keep the ids 0 to 3, the bonus mask alone, so the finishes of older
-    runs and the tools that read them (videos, replays, movie presets) keep their meaning.
+    Bits 1 to 0: bonus bits 1 to 0. Bits 5 to 2: the letters. Bits 6 and up: bonus bits 2 and up
+    (levels with more than two bonus rooms). Routes without letters on a level with two rooms
+    keep the ids 0 to 3, so the finishes of older runs and the tools that read them (videos,
+    replays, movie presets) keep their meaning.
     """
-    return bonus_mask | letters << 2
+    return (bonus_mask & 0b11) | letters << 2 | (bonus_mask >> 2) << 6
+
+
+def split_category(category_id: int) -> tuple[int, int]:
+    """(bonus mask, letters): the inverse of `category`."""
+    return (category_id & 0b11) | (category_id >> 6) << 2, (category_id >> 2) & 0b1111
 
 
 def describe(category_id: int) -> str:
     """Short label, e.g. "both bonus, K-N-" for bonus mask 3 with the letters K and N."""
-    bonus = {0: "no bonus", 1: "bonus 1", 2: "bonus 2", 3: "both bonus"}[category_id & 0b11]
-    letters = category_id >> 2
+    mask, letters = split_category(category_id)
+    if mask < 4:
+        bonus = {0: "no bonus", 1: "bonus 1", 2: "bonus 2", 3: "both bonus"}[mask]
+    else:
+        bonus = "bonus " + "+".join(str(b + 1) for b in range(mask.bit_length()) if mask >> b & 1)
     if not letters:
         return bonus
     return bonus + ", " + "".join(c if letters & (8 >> i) else "-" for i, c in enumerate("KONG"))
@@ -77,6 +89,9 @@ class Archive:
     entries: dict[CellKey, Entry] = field(default_factory=dict)
     # Best finish per category (bonus mask and letters, see `category`).
     finishes: dict[int, Finish] = field(default_factory=dict)
+    # Bonus map ID -> bit, found during the run (LevelConfig.discover_bonus_maps). Kept in the
+    # archive because the bits in every saved cell key depend on it.
+    bonus_maps: dict[int, int] = field(default_factory=dict)
 
     def best_frames(self) -> dict[CellKey, int]:
         return {key: entry.frames for key, entry in self.entries.items()}
@@ -123,18 +138,73 @@ class Archive:
         )
 
     def select(
-        self, rng: random.Random, count: int, iteration: int, config: SelectionConfig
+        self,
+        rng: random.Random,
+        count: int,
+        iteration: int,
+        config: SelectionConfig,
+        main_map: int | None = None,
     ) -> list[Entry]:
         entries = sorted(self.entries.values(), key=lambda e: e.key)  # fixed order: reproducible
         weights = []
         for entry in entries:
             weight = 1.0 / math.sqrt(entry.times_chosen + 1)
+            # Classic Go-Explore count bonus: cells that runs rarely pass through are at the edge
+            # of what is known. 0.0 = off (the Phase 5 behaviour).
+            weight *= (entry.times_seen + 1) ** -config.seen_power
             if iteration - entry.last_new_cell_iteration <= config.front_window:
                 weight *= config.front_bonus
             weight *= config.bonus_bit_weight ** bin(entry.key.bonus_mask).count("1")
+            # Inside a bonus room the room's bit is not set yet (it is set on the way out), so
+            # without this the few room cells get no more runs than any of thousands of plain
+            # cells. Measured on Freezing Fun: 3 room cells, no new one in 20 iterations.
+            if main_map is not None and entry.key.map_id != main_map:
+                weight *= config.room_weight
             weight *= config.letter_weight ** bin(entry.key.letters).count("1")
+            if entry.key.rambi:  # riding an animal buddy (Rambi or Expresso)
+                weight *= config.animal_weight
             weights.append(weight)
-        return rng.choices(entries, weights=weights, k=count)
+        if main_map is None or (config.room_share <= 0 and not config.room_share_done):
+            return rng.choices(entries, weights=weights, k=count)
+        return self._select_with_room_share(rng, count, config, main_map, entries, weights)
+
+    def _select_with_room_share(
+        self,
+        rng: random.Random,
+        count: int,
+        config: SelectionConfig,
+        main_map: int,
+        entries: list[Entry],
+        weights: list[float],
+    ) -> list[Entry]:
+        """A fixed share of the runs starts in bonus rooms, first in rooms nobody completed.
+
+        Weights alone did not keep runs in a hard room: every run in a room passes the same few
+        cells, so the count bonus (seen_power) cut their weight by about 8 and cancelled most of
+        room_weight (level 4: room 0x23 got 10.6% of the runs). A fixed share cannot be cancelled.
+        """
+        completed = 0
+        for entry in entries:
+            completed |= entry.key.bonus_mask
+        bit = self.bonus_maps
+        open_rooms = {m for m, b in bit.items() if not completed >> b & 1}
+        rooms = open_rooms or set(bit)
+        in_room = [i for i, e in enumerate(entries) if e.key.map_id in rooms]
+        other = [i for i in range(len(entries)) if entries[i].key.map_id not in rooms]
+        share = config.room_share
+        if not open_rooms and config.room_share_done is not None:
+            share = config.room_share_done
+        room_count = round(count * share) if in_room else 0
+        if not other:
+            room_count = count
+        chosen = []
+        if room_count:
+            picks = rng.choices(in_room, weights=[weights[i] for i in in_room], k=room_count)
+            chosen += [entries[i] for i in picks]
+        if count - room_count:
+            picks = rng.choices(other, weights=[weights[i] for i in other], k=count - room_count)
+            chosen += [entries[i] for i in picks]
+        return chosen
 
     def save(self, path: Path) -> None:
         temporary = path.with_suffix(".tmp")
@@ -146,3 +216,18 @@ class Archive:
     def load(path: Path) -> Archive:
         with path.open("rb") as file:
             return pickle.load(file)
+
+
+def with_archive_maps(config: GoExploreConfig) -> GoExploreConfig:
+    """The config with the bonus maps the run discovered (LevelConfig.discover_bonus_maps).
+
+    Every tool that replays routes (polish, replays, videos) builds its own Runner from the
+    config. In discover mode the config lists no bonus maps, so a return from a room would
+    stop the replay (S12). Found on Freezing Fun: every replay through the room stopped there.
+    """
+    archive_path = paths.run_dir(config.experiment_id) / "archive.pkl"
+    if not config.level.discover_bonus_maps or not archive_path.exists():
+        return config
+    maps = dict(getattr(Archive.load(archive_path), "bonus_maps", {}) or {})
+    level = config.level.model_copy(update={"bonus_maps": maps})
+    return config.model_copy(update={"level": level})

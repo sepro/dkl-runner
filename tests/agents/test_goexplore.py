@@ -205,3 +205,32 @@ def test_letter_weight_steers_selection():
     picks = archive.select(random.Random(0), 2000, 100, SelectionConfig(letter_weight=2.0))
     share = sum(e.key == lettered for e in picks) / len(picks)
     assert 0.9 < share < 0.98  # weight 16 against 1
+
+
+def test_category_supports_more_than_two_bonus_rooms():
+    from dkl_agents.goexplore.archive import category, describe, split_category
+
+    for mask in range(16):
+        for letters in range(16):
+            assert split_category(category(mask, letters)) == (mask, letters)
+    assert category(0b11, 0b1111) == 63  # two-room ids unchanged
+    assert describe(category(0b101, 0b1000)) == "bonus 1+3, K---"
+
+
+def test_room_share_sends_runs_to_rooms_nobody_completed():
+    import random
+    from collections import Counter
+
+    from dkl_agents.goexplore.archive import Archive, Entry
+    from dkl_agents.goexplore.config import SelectionConfig
+
+    archive = Archive(bonus_maps={0x2F: 0, 0x23: 1})
+    keys = [CellKey(0x0B, c, 5, 0b01, 0, 0) for c in range(200)]  # room 0x2F done (bit 0)
+    keys += [CellKey(0x2F, c, 3, 0, 0, 0) for c in range(10)]
+    keys += [CellKey(0x23, c, 3, 0b01, 0, 0) for c in range(5)]  # room 0x23 never completed
+    for key in keys:
+        archive.entries[key] = Entry(key, [], b"", 0, 0)
+    config = SelectionConfig(room_share=0.5)
+    picks = Counter(e.key.map_id for e in archive.select(random.Random(1), 64, 0, config, 0x0B))
+    assert picks[0x23] == 32  # the open room gets the share
+    assert picks[0x0B] + picks[0x2F] == 32

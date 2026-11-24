@@ -31,7 +31,7 @@ from pathlib import Path
 from dkl_core import paths
 
 from . import train as goexplore_train
-from .archive import Archive, category, describe, rank_key
+from .archive import Archive, category, describe, rank_key, with_archive_maps
 from .config import GoExploreConfig, PolishConfig
 from .runner import CellKey, Gene, Runner, RunResult
 
@@ -315,7 +315,7 @@ def main() -> None:
     parser.add_argument("--set", action="append", default=[], help="override, e.g. workers=4")
     parser.add_argument("--generations", type=int, help="stop before this generation number")
     args = parser.parse_args()
-    config = GoExploreConfig.load(args.config, args.set)
+    config = with_archive_maps(GoExploreConfig.load(args.config, args.set))
     Polisher(config, args.mask).run(args.generations)
 
 

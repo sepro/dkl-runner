@@ -25,6 +25,9 @@ dkl-goexplore-video = "dkl_agents.goexplore.video:main"
 dkl-goexplore-replays = "dkl_agents.goexplore.replays:main"
 dkl-polish-goexplore = "dkl_agents.goexplore.polish:main"
 dkl-goexplore-migrate = "dkl_agents.goexplore.migrate:main"
+dkl-progress = "dkl_agents.progress:main"
+dkl-goexplore-assets = "dkl_agents.goexplore.assets:main"
+dkl-record-route = "dkl_agents.goexplore.record:main"
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]

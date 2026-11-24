@@ -27,6 +27,7 @@ KNOWN_OBJECT_TYPES = {
     0x0D25: "bonus wall",
     0x55B7: "KONG letter",
     0x37F5: "Rambi token",
+    0x4547: "Expresso",  # level 4 room 0x23 (seen ridden in a recording)
 }
 
 

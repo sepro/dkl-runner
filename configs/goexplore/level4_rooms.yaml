@@ -1,0 +1,43 @@
+# Phase 6: level 4, 16 px cells; a fall out of a room fails it and ends the run.
+# The bonus rooms are not researched by hand: discover_bonus_maps gives each new map a bonus bit
+# when a run first reaches it. Letters and bonus rooms are in the cell key and the ranking.
+# Start: uv run dkl-train-goexplore configs/goexplore/level4.yaml  (no GA seed: the GA fitness is max X, useless on a vertical level)
+experiment_id: goexplore_l4_004
+seed: 7
+workers: 14
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 100000       # stopped by hand (deadline 06:00)
+
+level:
+  save_state: l4_start_dk_partner
+  main_map: 0x0B
+  bonus_maps: {}
+  discover_bonus_maps: true
+  fall_fails_room: true      # a fall out of a room is a failed room (no bit)
+  room_fall_ends_run: true   # and it ends the run (S13): once in a room, completing it is the only way on
+  require_all_rooms: true    # a finish without every known room completed is not a result
+  require_all_letters: true  # and without every KONG letter seen so far
+
+cell: {width: 16, height: 16}   # goexplore_l4_001 (32 px) visited every cell but never touched G
+
+explore:
+  actions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]  # 13 to 17 from iteration ~2630 (diagonal climbing, no G before)
+  budget_genes: 80           # from iteration ~2630 (was 50)
+  hold_min: 1               # from iteration ~2050 (was 2): finer timing for jumps (room 0x23 gap)
+  hold_max: 24              # from iteration ~2050 (was 16)
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 8.0      # per properly completed room (was 4.0)
+  letter_weight: 2.0
+  room_weight: 60.0         # cells inside a bonus room
+  seen_power: 1.0           # from iteration ~2630 (0.5 from 1560; G never touched)
+  room_share: 0.4           # 40% of runs start in rooms nobody completed yet (weights alone gave room 0x23 10.6%)
+
+seed_route:
+  ga_population: null
+  route_from: goexplore_l4_002  # best route; replays as room 0x2F + KON under the fall rule

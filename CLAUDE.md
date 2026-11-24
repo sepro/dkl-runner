@@ -59,6 +59,8 @@ uv run dkl-goexplore-report goexplore_jj_001           # charts -> data/runs/goe
 uv run dkl-goexplore-video goexplore_jj_001            # best route per bonus mask -> data/movies/
 uv run dkl-goexplore-replays                           # replays for the movie tool (best routes + 128 archive paths)
 uv run dkl-goexplore-movies goexplore_jj_001           # movies with the bonus rooms as panels
+uv run dkl-record-route configs/goexplore/level4_rooms.yaml --room 0x23 --speed 0.5  # emulator video of a route, with keys and objects
+uv run dkl-progress --goexplore goexplore_l4_004       # progress sheet (GA + Go-Explore charts)
 uv run dkl-export-viewer goexplore_jj_001 --panels     # browser viewer data with panels
 uv run dkl-ga-movies ga_jj_001 --generation 40         # compilation, latest best, ghosts of gen 40
 uv run dkl-render-movie configs/movie/generation_ghosts.yaml
