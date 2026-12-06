@@ -31,6 +31,7 @@ from dkl_movie.draw import (
 EMU_FPS = 60
 # Readable on the full-brightness (white) background as well as on the dark parts.
 BONUS_COLORS = {0: "#8e24aa", 1: "#1e88e5", 2: "#fb8c00", 3: "#e53935"}
+UNFINISHED_COLOR = "#9e9e9e"  # finish-time colouring: runs that did not finish
 GROUP_GAP_FRAMES = 45  # pause between generations in a progression (emulator frames)
 
 
@@ -143,14 +144,31 @@ class MovieRenderer:
             present = sorted({str(r.stop) for r in self.runs})
             self.legend_items = [(STOP_COLORS.get(s, "#fff"), labels.get(s, s)) for s in present]
             return
-        values = {r.key: float(r.attributes.get(color.attribute) or 0) for r in self.runs}
-        lo, hi = color.value_range or (min(values.values()), max(values.values()))
+        if color.attribute == "finish_seconds":
+            # Runs that did not finish have no time: grey, and kept out of the colour range (as
+            # 0 they were the "fastest" and shown green).
+            unfinished = {r.key for r in self.runs if r.attributes.get("finish_seconds") is None}
+        else:
+            unfinished = set()
+        values = {
+            r.key: float(r.attributes.get(color.attribute) or 0)
+            for r in self.runs
+            if r.key not in unfinished
+        }
+        if values:
+            lo, hi = color.value_range or (min(values.values()), max(values.values()))
+        else:
+            lo, hi = 0.0, 1.0
         if hi <= lo:
             hi = lo + 1
         self.range = (lo, hi)
         self.color_of = {
             k: colormap_rgb(color.colormap, (v - lo) / (hi - lo)) for k, v in values.items()
         }
+        for key in unfinished:
+            self.color_of[key] = hex_rgb(UNFINISHED_COLOR)
+        if unfinished:
+            self.legend_items = [(UNFINISHED_COLOR, "did not finish")]
 
     # --- run state -------------------------------------------------------------------------
 
@@ -422,10 +440,12 @@ class MovieRenderer:
                     cfg.color.attribute,
                     size - 2,
                 )
-            elif self.legend_items:
+            if self.legend_items:
+                # Above the colour bar when there is one (finish time plus "did not finish").
+                lift = 60 if self.range is not None and len(self.runs) > 1 else 0
                 category_legend(
                     draw,
-                    (out.width - 170, out.height - 20 - len(self.legend_items) * (size + 6)),
+                    (out.width - 170, out.height - 20 - lift - len(self.legend_items) * (size + 6)),
                     self.legend_items,
                     size - 2,
                 )

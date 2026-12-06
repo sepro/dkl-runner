@@ -13,16 +13,18 @@ import gymnasium as gym
 
 from dkl_core import paths
 from dkl_core.emu import DKLEmulator
-from dkl_core.env.actions import ActionSet
+from dkl_core.env.actions import ALL_BUTTONS, ActionSet
 from dkl_core.env.config import EnvConfig
 from dkl_core.env.interfaces import MaxXProgress, ObservationBuilder, RamScalars, RewardFunction
 from dkl_core.env.observer import EmulatorView, EpisodeContext, EpisodeResult, Observer
 from dkl_core.env.state import GameState
-from dkl_core.env.stop import TERMINATING, StopConditions
+from dkl_core.env.stop import TERMINATING, StopConditions, StopTracker
 
 
 class DKLEnv(gym.Env):
     metadata = {"render_modes": []}
+    # Stops that end the episode for real (no value bootstrap); all other stops truncate it.
+    terminating_stops: frozenset[str] = frozenset(TERMINATING)
 
     def __init__(
         self,
@@ -33,6 +35,7 @@ class DKLEnv(gym.Env):
         action_set: ActionSet | None = None,
         experiment_id: str = "default",
         worker_id: int = 0,
+        stops: StopTracker | None = None,
     ) -> None:
         super().__init__()
         self.config = config or EnvConfig()
@@ -48,7 +51,7 @@ class DKLEnv(gym.Env):
         self.render_screen = self.observation_builder.needs_screen or any(
             o.needs_screen for o in self.observers
         )
-        self.stops = StopConditions(
+        self.stops: StopTracker = stops or StopConditions(
             no_progress_frames=self.config.no_progress_frames,
             max_steps=self.config.max_steps,
             enabled=frozenset(self.config.stop_conditions),
@@ -56,6 +59,10 @@ class DKLEnv(gym.Env):
         self.action_space = gym.spaces.Discrete(len(self.action_set))
         self.observation_space = self.observation_builder.space()
         self._pressed: set[str] = set()
+        # The action held in the last step and its frame count: a tapped-A action that is held
+        # over several steps continues its tap rhythm instead of starting it again each step.
+        self._last_action: int | None = None
+        self._hold_phase = 0
         self._episode_counter = 0
         self.context: EpisodeContext | None = None
 
@@ -67,8 +74,19 @@ class DKLEnv(gym.Env):
         super().reset(seed=seed)
         options = options or {}
         save_state = options.get("save_state", self.config.save_state)
-        self.emulator.load_state(paths.state_path(save_state))
-        self._release_all()
+        state_bytes = options.get("state_bytes")
+        if state_bytes is not None:
+            # A start in the middle of a level (e.g. a Go-Explore archive state). Such a state
+            # keeps the buttons that were held when it was made: release every button.
+            self.emulator.pyboy.load_state(io.BytesIO(state_bytes))
+            for button in ALL_BUTTONS:
+                self.emulator.pyboy.button_release(button)
+            self._pressed = set()
+        else:
+            self.emulator.load_state(paths.state_path(save_state))
+            self._release_all()
+        self._last_action = None
+        self._hold_phase = 0
         self.frame = 0
         self.steps = 0
         self.total_reward = 0.0
@@ -105,21 +123,41 @@ class DKLEnv(gym.Env):
         self, action: int, frames: int
     ) -> tuple[Any, float, bool, bool, dict[str, Any]]:
         """Hold one action for `frames` frames. Open-loop genes use their own hold time."""
+        action = int(action)
+        phase = self._hold_phase if action == self._last_action else 0
+        return self.step_segments([(action, frames, phase)])
+
+    def step_segments(
+        self, segments: Sequence[tuple[int, int, int]]
+    ) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        """One env step made of several holds: (action, frames, tap phase at the first frame).
+
+        Used to replay a route whose holds do not line up with the frame skip: the emulator
+        plays the route exactly, and the agent still sees one observation per step.
+        """
         if self.done:
             raise RuntimeError("episode is over: call reset()")
         assert self.context is not None
-        self._hold(self.action_set.buttons(int(action)))
         previous = self.state
         stop: str | None = None
-        for _ in range(frames):
-            self.emulator.tick(1, render=self.render_screen)
-            self.frame += 1
-            self.state = GameState.read(
-                self.emulator.memory_map, self.emulator.pyboy.memory, self.frame
-            )
-            for observer in self.observers:
-                observer.on_frame(self.context, self.state, self.view)
-            stop = self.stops.check(self.state, self.steps + 1)
+        for action, frames, phase in segments:
+            action = int(action)
+            played = 0
+            for offset in range(frames):
+                # _hold only sends changes, so a held button stays held (a held A is one jump).
+                self._hold(self.action_set.buttons_at(action, phase + offset))
+                self.emulator.tick(1, render=self.render_screen)
+                self.frame += 1
+                played += 1
+                self.state = GameState.read(
+                    self.emulator.memory_map, self.emulator.pyboy.memory, self.frame
+                )
+                for observer in self.observers:
+                    observer.on_frame(self.context, self.state, self.view)
+                stop = self.stops.check(self.state, self.steps + 1)
+                if stop:
+                    break
+            self._last_action, self._hold_phase = action, phase + played
             if stop:
                 break
         self.steps += 1
@@ -128,7 +166,7 @@ class DKLEnv(gym.Env):
 
         reward = self.reward_function(previous, self.state, stop)
         self.total_reward += reward
-        terminated = stop in TERMINATING
+        terminated = stop in self.terminating_stops
         truncated = stop is not None and not terminated
         if stop:
             self.done = True
@@ -229,7 +267,7 @@ class EnvSnapshot:
     steps: int
     total_reward: float
     state: GameState
-    stops: StopConditions
+    stops: StopTracker
     reward: RewardFunction
     pressed: frozenset[str]
     observers: list[Any]

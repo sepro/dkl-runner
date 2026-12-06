@@ -19,6 +19,8 @@ gpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
 dkl-train-ga = "dkl_agents.ga.train:main"
 dkl-ga-report = "dkl_agents.ga.report:main"
 dkl-train-ppo = "dkl_agents.ppo.train:main"
+dkl-train-ppo-route = "dkl_agents.ppo.route_train:main"
+dkl-ppo-race = "dkl_agents.ppo.race:main"
 dkl-train-goexplore = "dkl_agents.goexplore.train:main"
 dkl-goexplore-report = "dkl_agents.goexplore.report:main"
 dkl-goexplore-video = "dkl_agents.goexplore.video:main"

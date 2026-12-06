@@ -198,7 +198,10 @@ def _attributes(run_folder: Path) -> dict[tuple[int, int], dict]:
     out: dict[tuple[int, int], dict] = {}
     for path in sorted((run_folder / "actions").glob("gen_*.parquet")):
         table = pl.read_parquet(path)
-        wanted = ["generation", "individual_id", "fitness", "max_x", "stop", "bonus_mask", "frames"]
+        wanted = [
+            "generation", "individual_id", "fitness", "max_x", "stop", "bonus_mask", "frames",
+            "letters", "target",
+        ]  # fmt: skip
         table = table.select([c for c in wanted if c in table.columns])
         for row in table.iter_rows(named=True):
             out[(row["generation"], row["individual_id"])] = row
@@ -272,6 +275,8 @@ def load_runs(config: DataConfig, selection: SelectionConfig) -> list[Run]:
                     "max_x": float(rows["x"].max()),  # type: ignore[arg-type]
                     "stop": stops[-1] if stops else None,
                     "bonus_mask": attrs.get("bonus_mask"),
+                    "letters": attrs.get("letters"),  # PPO races: KONG letters (bits K, O, N, G)
+                    "target": attrs.get("target"),  # PPO races: 100% finish
                     "finish_seconds": (
                         attrs["frames"] / 60 if attrs.get("frames") is not None else None
                     ),

@@ -1,0 +1,136 @@
+"""Race of a PPO checkpoint: many runs from the level start, recorded for the movie tool.
+
+Usage:
+  uv run dkl-ppo-race configs/ppo/jj_route.yaml [--checkpoint ckpt_030000000.zip] [--runs 256]
+  uv run dkl-ppo-race-movie <race experiment>      # the movie (dkl_movie.presets_ppo)
+
+Every run starts at the level start with a random start delay (0 to start_delay_max frames,
+seeds from the checkpoint step, so a race is reproducible) and a stochastic policy, as in the
+eval. Writes data/runs/<experiment>_race_<steps>M/:
+  replays/gen_0000_wNN.parquet   positions and sprites (movie tool, one group "generation 0")
+  actions/gen_0000.parquet       per run: level frames (finishers only), bonus mask, letters, stop,
+                                 target (100%: both rooms and KONG) -> colours and the camera target
+  race.json                      summary
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from dkl_core import paths
+
+from .route import route_path
+from .route_config import RoutePPOConfig
+from .route_train import EVAL_WORKER_BASE, latest_checkpoint
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--checkpoint", help="file name in checkpoints/ (default: latest)")
+    parser.add_argument("--runs", type=int, default=256)
+    parser.add_argument("--envs", type=int, default=14)
+    parser.add_argument("--record-every", type=int, default=2, help="frames between replay rows")
+    parser.add_argument("--out", help="experiment id of the race (default: <id>_race_<steps>M)")
+    parser.add_argument("--set", action="append", default=[])
+    args = parser.parse_args()
+
+    import torch
+    from stable_baselines3 import PPO
+    from stable_baselines3.common.vec_env import SubprocVecEnv
+
+    from .route_env import make_route_env
+
+    config = RoutePPOConfig.load(args.config, args.set)
+    folder = paths.run_dir(config.experiment_id)
+    checkpoint = (
+        folder / "checkpoints" / args.checkpoint if args.checkpoint else latest_checkpoint(folder)
+    )
+    if checkpoint is None or not checkpoint.exists():
+        raise SystemExit(f"no checkpoint {checkpoint}")
+    steps = int(checkpoint.stem.split("_")[-1])
+    race_id = args.out or f"{config.experiment_id}_race_{steps // 1_000_000}M"
+    out = paths.run_dir(race_id)
+    if (out / "replays").exists() and any((out / "replays").glob("*.parquet")):
+        raise SystemExit(f"{out} already has replays; pick another --out")
+    out.mkdir(parents=True, exist_ok=True)
+    torch.set_num_threads(1)
+
+    route_file = str(route_path(config))
+    envs = min(args.envs, args.runs)
+    venv = SubprocVecEnv(
+        [
+            partial(make_route_env, EVAL_WORKER_BASE + i, config, route_file, True)
+            for i in range(envs)
+        ],
+        start_method="spawn",
+    )
+    model = PPO.load(checkpoint, device=config.ppo.device)
+    print(f"race: {args.runs} runs of {checkpoint.name} on {envs} workers -> {out}")
+
+    seeds = np.random.SeedSequence([config.ppo.seed, steps, 7]).generate_state(args.runs).tolist()
+    plans: list[list[dict]] = [[] for _ in range(envs)]
+    for i in range(args.runs):
+        plans[i % envs].append(
+            {"episode_id": i, "generation": 0, "individual_id": i, "seed": int(seeds[i])}
+        )
+    for i, plan in enumerate(plans):
+        venv.env_method("begin_eval", str(out), plan, args.record_every, indices=[i])
+    remaining = [len(p) for p in plans]
+    results: dict[int, dict] = {}
+    printed = 0
+    observation = venv.reset()
+    while any(remaining):
+        actions, _ = model.predict(observation, deterministic=False)  # type: ignore[arg-type]
+        observation, _, dones, infos = venv.step(actions)
+        for i, done in enumerate(dones):
+            if done and infos[i].get("recorded") and remaining[i] > 0:
+                context = infos[i]["episode_context"]
+                results[context.individual_id] = infos[i]["route"]
+                remaining[i] -= 1
+        if len(results) // 32 > printed:
+            printed = len(results) // 32
+            print(f"  {len(results)}/{args.runs} runs done", flush=True)
+    venv.env_method("end_eval")
+    venv.close()
+
+    rows = [
+        {
+            "generation": 0,
+            "individual_id": i,
+            "stop": r["stop"],
+            # Level frames only for finishers: the movie colours by finish time, and a run that
+            # stopped earlier has none (shown grey).
+            "frames": r["level_frames"] if r["finished"] else None,
+            "bonus_mask": r["bonus_mask"],
+            "letters": r["letters"],
+            "target": bool(r["target"]),
+            "progress": r["progress"],
+        }
+        for i, r in sorted(results.items())
+    ]
+    (out / "actions").mkdir(exist_ok=True)
+    pl.DataFrame(rows).write_parquet(out / "actions" / "gen_0000.parquet")
+    target = [r for r in rows if r["target"]]
+    summary = {
+        "checkpoint": checkpoint.name,
+        "runs": len(rows),
+        "finished": sum(r["stop"] == "S05" for r in rows),
+        "target": len(target),
+        "best_target_frames": min((r["frames"] for r in target), default=None),
+        "mean_progress": float(np.mean([r["progress"] for r in rows])),
+    }
+    (out / "race.json").write_text(json.dumps(summary, indent=1))
+    print(f"\n{summary}")
+
+
+if __name__ == "__main__":
+    main()

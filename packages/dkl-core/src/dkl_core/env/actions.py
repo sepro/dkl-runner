@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 FORBIDDEN_BUTTONS = {"select", "start"}  # Phase 1 rules R03 and R04
+# Every button: a save state keeps the buttons held when it was made, so a load must release all.
+ALL_BUTTONS = ("a", "b", "down", "left", "right", "select", "start", "up")
 
 DEFAULT_ACTIONS: tuple[tuple[str, ...], ...] = (
     (),
@@ -57,6 +59,8 @@ def buttons_at(action: int, step: int) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class ActionSet:
     actions: tuple[tuple[str, ...], ...] = DEFAULT_ACTIONS
+    # Action IDs whose A button is tapped (TAP_PERIOD), not held. Empty for DEFAULT_ACTIONS.
+    tapped: frozenset[int] = frozenset()
 
     def __post_init__(self) -> None:
         for buttons in self.actions:
@@ -68,3 +72,14 @@ class ActionSet:
 
     def buttons(self, action: int) -> tuple[str, ...]:
         return self.actions[action]
+
+    def buttons_at(self, action: int, phase: int) -> tuple[str, ...]:
+        """Buttons on frame `phase` of a hold of `action` (the same rule as `buttons_at`)."""
+        buttons = self.actions[action]
+        if action in self.tapped and phase % TAP_PERIOD >= TAP_PERIOD // 2:
+            return tuple(b for b in buttons if b != "a")
+        return buttons
+
+
+# The Go-Explore action set with tapped A, for agents that act on the same IDs as the routes.
+EXTENDED_ACTION_SET = ActionSet(EXTENDED_ACTIONS, tapped=TAPPED_A)

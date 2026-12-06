@@ -69,6 +69,10 @@ class EmulatorView:
     def screen_image(self) -> Any:
         return self._pyboy.screen.image
 
+    def screen_array(self) -> Any:
+        """The screen as a (144, 160, 4) uint8 array, without a copy (do not change it)."""
+        return self._pyboy.screen.ndarray
+
 
 class Observer:
     """Base class. Override only the hooks you need."""

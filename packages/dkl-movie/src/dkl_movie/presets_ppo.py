@@ -1,0 +1,72 @@
+"""Race movie of a PPO checkpoint (needs `uv run dkl-ppo-race <config>` first).
+
+Usage: uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M [--out data/movies/....mp4]
+
+All runs start together. Colour = finish time, red-yellow-green (green fastest); runs that did
+not finish are grey. The camera follows the fastest 100% run (both bonus rooms and all KONG
+letters) into the bonus room panels.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from dkl_movie.config import MovieConfig
+from dkl_movie.data import data_root, load_runs
+from dkl_movie.presets_goexplore import data
+from dkl_movie.render import MovieRenderer
+
+
+def race_movie(experiment: str, out: Path, zoom: float = 3.0, speed: float = 1.0) -> Path:
+    probe = MovieConfig.model_validate({"data": data(experiment, "replays")})
+    runs = load_runs(probe.data, probe.selection)
+    complete = [r for r in runs if r.attributes.get("target")]
+    if not complete:
+        raise SystemExit("no 100% run in this race: nothing to follow")
+    target = min(complete, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))
+    best = float(target.attributes.get("finish_seconds") or 0)
+    finished = sum(r.attributes.get("finish_seconds") is not None for r in runs)
+    config = MovieConfig.model_validate(
+        {
+            "data": data(experiment, "replays"),
+            "color": {"attribute": "finish_seconds", "colormap": "RdYlGn_r", "opacity": 0.9},
+            "camera": {
+                "mode": "follow",
+                "target": target.key,
+                "zoom": zoom,
+                "smoothing": 0.25,
+                "others_opacity_when_following": 0.8,
+            },
+            "overlays": {
+                "title": f"PPO: {len(runs)} agents, {finished} finish, {len(complete)} at 100% "
+                f"(both rooms + KONG). Colour = finish time; camera follows the fastest 100% "
+                f"run ({best:.1f} s)",
+                "death_marker_seconds": 1.5,
+            },
+            "output": {"width": 1536, "height": 864, "speed": speed, "file": str(out), "crf": 26},
+        }
+    )
+    return MovieRenderer(config, runs=runs).render(progress=False)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("experiment_id")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--zoom", type=float, default=3.0)
+    args = parser.parse_args()
+    root = data_root(MovieConfig.model_validate({"data": data(args.experiment_id, "replays")}).data)
+    out = args.out or root / "movies" / args.experiment_id / "race_finish_time.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    print(race_movie(args.experiment_id, out, args.zoom))
+    summary = root / "runs" / args.experiment_id / "race.json"
+    if summary.exists():
+        print(json.loads(summary.read_text()))
+
+
+if __name__ == "__main__":
+    main()

@@ -34,6 +34,9 @@ Read the reports in `specs/` (phase1, phase2, phase3-4) first. Summary:
 - Go-Explore (`dkl_agents.goexplore`, Phase 5): `dkl-train-goexplore`, `dkl-goexplore-report`, `dkl-goexplore-video`.
   Save-state loads must release all buttons (a save state keeps held buttons); press buttons in sorted order.
 - PPO (`dkl_agents.ppo`): `dkl-train-ppo configs/ppo/jungle_jaunt.yaml` in the GPU container (pixels, SB3).
+- PPO on a route (`dkl_agents.ppo.route_*`): reference route and waypoints from a Go-Explore archive, the 100% rules
+  ported into `DKLEnv` (test `test_route_env_replays_reference`), space-to-depth screen + sprite mask + RAM/route vector,
+  BC warm start, reverse curriculum + archive starts. Metrics in TensorBoard (`data/runs/<id>/tensorboard`).
 - Movies (`dkl_movie`): `dkl-render-movie <config>`, `dkl-ga-movies <experiment>`,
   `dkl-export-viewer <experiment>`; viewer in `apps/viewer` (`npm --prefix apps/viewer run dev`).
 - Next: run PPO on the RTX 4080, then Phase 5 (`specs/dkl-ai-spec-phase5-bonus-rooms.md`): bonus rooms and time with Go-Explore.
@@ -66,6 +69,10 @@ uv run dkl-ga-movies ga_jj_001 --generation 40         # compilation, latest bes
 uv run dkl-render-movie configs/movie/generation_ghosts.yaml
 uv run dkl-export-viewer ga_jj_001 --every 5 --out apps/viewer/public/data
 uv run dkl-train-ppo configs/ppo/jungle_jaunt.yaml    # GPU container
+uv run dkl-train-ppo-route configs/ppo/jj_route.yaml  # PPO on the Go-Explore route (waypoints, curriculum, BC); resumes
+uv run tensorboard --logdir data/runs --port 6006 --bind_all   # live training charts (port 6006 is forwarded)
+uv run dkl-ppo-race configs/ppo/jj_route.yaml --runs 256   # 256 runs of the latest checkpoint -> <id>_race_<N>M
+uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M       # race movie: colour = finish time, follows the fastest 100% run
 uv run pytest            # tests; ROM tests skip when data/rom/dkl.gb is missing
 uv run ruff check --fix && uv run ruff format
 uv run pyright

@@ -1,0 +1,183 @@
+"""PPO on a reference route: action taps, curriculum, and the route env against the runner."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dkl_agents.ppo.route_config import RoutePPOConfig
+from dkl_agents.ppo.route_train import Curriculum
+from dkl_core import paths
+from dkl_core.env.actions import EXTENDED_ACTION_SET, TAPPED_A, buttons_at
+
+CONFIG = Path(__file__).parents[2] / "configs" / "ppo" / "jj_route.yaml"
+
+
+def config() -> RoutePPOConfig:
+    return RoutePPOConfig.load(CONFIG, ["experiment_id=ppo_route_test"])
+
+
+def test_action_set_taps_like_the_runner():
+    for action in TAPPED_A:
+        for phase in range(20):
+            assert EXTENDED_ACTION_SET.buttons_at(action, phase) == buttons_at(action, phase)
+    assert EXTENDED_ACTION_SET.buttons_at(2, 7) == ("right", "b")
+
+
+def test_curriculum_moves_back_on_success():
+    cfg = config()
+    curriculum = Curriculum(cfg, waypoints=100)
+    start = curriculum.frontier
+    assert start == 100 - 1 - cfg.curriculum.span
+    episode = {
+        "start_mode": "curriculum",
+        "start_waypoint": start,
+        "waypoint": start,
+        "target": True,
+    }
+    moved = [curriculum.add(episode) for _ in range(cfg.curriculum.window)]
+    assert moved[-1] and curriculum.frontier == start - cfg.curriculum.step
+    # Episodes drawn before the move (behind the new window) and other starts do not count.
+    assert not curriculum.add(episode | {"start_waypoint": 99})
+    assert not curriculum.add(episode | {"start_mode": "level"})
+    assert len(curriculum.results) == 0
+    # Progress of success_waypoints counts as a success without a finish.
+    reach = cfg.curriculum.success_waypoints
+    assert reach is not None
+    far = episode | {"start_waypoint": curriculum.frontier, "target": False}
+    curriculum.add(far | {"waypoint": curriculum.frontier + reach})
+    curriculum.add(far | {"waypoint": curriculum.frontier + reach - 1})
+    assert list(curriculum.results) == [True, False]
+
+
+def test_eval_seeds_differ_per_checkpoint():
+    from dkl_agents.ppo.route_train import eval_plan
+
+    def seeds(checkpoint: int) -> list[int]:
+        plans = eval_plan(config(), checkpoint, 32, False, 8)
+        return sorted(spec["seed"] for plan in plans for spec in plan)
+
+    assert seeds(250_000) == seeds(250_000)  # reproducible for one checkpoint
+    assert not set(seeds(250_000)) & set(seeds(500_000))  # new seeds for the next eval
+    assert len(set(seeds(250_000))) == 32
+
+
+def test_own_run_buffer_keeps_newest_samples():
+    import zlib
+
+    from dkl_agents.ppo.own_runs import OwnRunBuffer
+
+    def episode(n: int, value: int) -> dict:
+        screen = np.full((4, 5, 2), value, np.uint8)
+        return {
+            "screens": [zlib.compress(screen.tobytes())] * n,
+            "vectors": np.zeros((n, 3), np.float32),
+            "actions": np.full(n, value, np.int64),
+            "waypoints": np.arange(n),
+            "returns": np.arange(n, dtype=np.float32),
+        }
+
+    buffer = OwnRunBuffer(max_samples=25, screen_shape=(4, 5, 2))
+    for value in (1, 2, 3):
+        buffer.add(episode(10, value))
+    assert len(buffer) == 20 and len(buffer.episodes) == 2  # the oldest episode was dropped
+    observations, actions, returns = buffer.batch(np.array([0, 19]))
+    assert actions.tolist() == [2, 3] and returns.tolist() == [0.0, 9.0]
+    assert (observations["screen"][1] == 3).all()
+    assert buffer.column("waypoints").shape == (20,)
+
+
+def test_hazard_map_finds_the_hard_spot():
+    from dkl_agents.ppo.hard_spots import HazardMap
+
+    hazard = HazardMap(waypoints=50, decay=1.0, threshold=0.3, min_visits=10, lead=3)
+    for i in range(40):
+        # Most episodes from 0 die at waypoint 20; a few get through and finish.
+        through = i % 5 == 0
+        hazard.add({"start_waypoint": 0, "waypoint": 49 if through else 20,
+                    "stop": "S05" if through else "S06"})  # fmt: skip
+    hazard.add({"start_waypoint": 30, "waypoint": 35, "stop": "S07"})  # truncation: no failure
+    assert hazard.hard().tolist() == [20]
+    # Hysteresis: the spot stays hard at a rate between 0.2 and 0.3, and is released below 0.2.
+    hazard.failures[20] = 0.25 * hazard.visits[20]
+    assert hazard.hard().tolist() == [20]
+    hazard.failures[20] = 0.15 * hazard.visits[20]
+    assert hazard.hard().tolist() == []
+    hazard.failures[20] = 0.8 * hazard.visits[20]
+    assert hazard.hard().tolist() == [20]
+    weights = hazard.sample_weights(np.array([10, 16, 17, 18, 20, 21, 40]))
+    # Samples 0 to 3 waypoints before the spot (17 to 20) are cloned, the others are not.
+    assert (weights[[2, 3, 4]] > 0).all() and weights[[0, 1, 5, 6]].sum() == 0
+    assert hazard.rates()[35] == 0  # too few visits to judge
+
+
+def test_route_env_replays_reference(rom):
+    """The route env (ported 100% rules) must agree with the Go-Explore runner on the route."""
+    cfg = config()
+    if not (paths.run_dir(cfg.route.archive_run) / "archive.pkl").exists():
+        pytest.skip(f"no archive for {cfg.route.archive_run}")
+    from dkl_agents.ppo.imitation import demo_dataset
+    from dkl_agents.ppo.route import build_route
+    from dkl_agents.ppo.route_env import VECTOR_SIZE, RouteEnv, RouteReward
+
+    route = build_route(
+        cfg.model_copy(update={"route": cfg.route.model_copy(update={"max_archive_starts": 50})}),
+        log=lambda *_: None,
+    )
+    # Letters never drop along the route (the RAM byte reads 0 at room transitions).
+    letters = [w.letters for w in route.waypoints]
+    assert all(b & a == a for a, b in zip(letters, letters[1:], strict=False))
+    env = RouteEnv(cfg, route)
+    try:
+        data, actions, sample_waypoints, end = demo_dataset(env)
+        assert end["target"] and end["level_frames"] == route.frames
+        assert end["waypoint"] == len(route.waypoints) - 1
+        assert data["screen"].shape[1:] == (64, 80, 20)
+        assert data["vector"].shape[1:] == (VECTOR_SIZE,)
+        assert len(actions) == -(-route.frames // cfg.env.frame_skip)
+        assert len(sample_waypoints) == len(actions)
+        assert (np.diff(sample_waypoints) >= 0).all()  # the replay never goes back
+        # Every start mode loads a state from which the game runs on.
+        modes = set()
+        for seed in range(30):  # enough seeds to draw every mode (20% level starts)
+            observation, _ = env.reset(seed=seed)
+            modes.add(env.tracker.start_info.mode)
+            assert np.isfinite(observation["vector"]).all()
+            env.step(0)
+        assert modes == {"level", "curriculum", "archive"}
+        # Hard-spot starts: 1 to hard_spot_back waypoints before the spot.
+        env.route_config = cfg.model_copy(
+            update={"starts": cfg.starts.model_copy(update={"hard_spot": 1.0})}
+        )
+        env.set_hard_spots([(60, 1.0)])
+        for seed in range(5):
+            env.reset(seed=seed)
+            info = env.tracker.start_info
+            assert info.mode == "hard_spot"
+            assert 60 - cfg.starts.hard_spot_back <= info.waypoint < 60
+        # Path shaping: a demo state just before the spot lies on the reference path.
+        assert route.path is not None and len(route.path) >= route.frames - 1
+        reward = env.reward_function
+        assert isinstance(reward, RouteReward)
+        reward.settings = cfg.reward.model_copy(update={"path_shaping": 1.0})
+        env.reset(seed=7)
+        assert -1.0 < reward.potential(env.state) <= 0.0  # within 32 px of the path
+        # Own-state starts: a state captured on the way to a hard spot is used as a start.
+        hard = env.route_config  # hard-spot starts at 100%, from the step above
+        env.route_config = hard.model_copy(
+            update={
+                "starts": hard.starts.model_copy(
+                    update={"own_hard_spot": 1.0, "own_capture_probability": 1.0}
+                )
+            }
+        )
+        env.reset(seed=0)  # a hard-spot start before 60 (no own states yet)
+        env.tracker.start_waypoint = 0  # as if it had arrived from further back
+        env._capture_offset = cfg.starts.hard_spot_back  # capture anywhere in the window
+        env.step(0)
+        assert len(env._own_states) == 1
+        env.reset(seed=1)
+        assert env.tracker.start_info.mode == "own_hard_spot"
+        env.step(0)
+    finally:
+        env.close()

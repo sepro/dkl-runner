@@ -13,6 +13,7 @@ Verified in Phase 1:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from dkl_core.env.state import GameState
 
@@ -21,6 +22,17 @@ FINISHING_LEVEL = 0x1E
 
 TERMINATING = {"S01", "S02", "S03", "S04", "S05", "S08"}
 TRUNCATING = {"S06", "S07"}
+
+
+class StopTracker(Protocol):
+    """What DKLEnv needs from its stop conditions. A trainer can plug in its own rules."""
+
+    max_x: float
+    max_x_frame: int
+
+    def reset(self, start: GameState) -> None: ...
+
+    def check(self, state: GameState, step: int) -> str | None: ...
 
 
 def detect_stop(start: GameState, current: GameState) -> str | None:
