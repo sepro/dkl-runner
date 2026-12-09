@@ -7,40 +7,16 @@ Guidance for Claude Code in this repository.
 Train AI agents to play **Donkey Kong Land** (Game Boy, 1995) in the PyBoy emulator, and render
 movies that show many agent runs at the same time on the full level map.
 
-The project runs in phases. Each phase has a spec in `specs/`, written in ASD-STE100
-(Simplified Technical English). Read the spec of the current phase before you change code.
+Read `SPEC.md` (goals, rules, game facts, methods, phase 7 plan) before you change code.
+Read `STRATEGY.md` (what works and what does not) before you change training. Both are in
+ASD-STE100 (Simplified Technical English). Environment, folder layout and commands: `setup.md`.
 
-| Phase | Spec | Status |
-|---|---|---|
-| 1 Memory map | `specs/dkl-ai-spec-phase1-memory-map.md`, results in `specs/phase1-report.md` | done |
-| 2 Background capture + agent play framework | `specs/dkl-ai-spec-phase2-background-capture.md`, results in `specs/phase2-report.md` | done (bonus room 0x28 open) |
-| 3 Training on Jungle Jaunt (GA + PPO), replays | `specs/dkl-ai-spec-phase3-training.md`, results in `specs/phase3-4-report.md` | GA done here; PPO to train on the RTX 4080 |
-| 4 Multi-agent movie tool | `specs/dkl-ai-spec-phase4-movie-tool.md`, results in `specs/phase3-4-report.md` | done (MP4 renderer + browser viewer) |
-| 5 Bonus rooms and time (Go-Explore + GA polish, PPO from archive states) | `specs/dkl-ai-spec-phase5-bonus-rooms.md`, results in `specs/phase5-report.md` | Go-Explore, replays and bonus-room panels done (both bonus rooms 53.0 s, no bonus 38.8 s); next: PPO on the 4080 |
-| 6 to 7 | `specs/future_spec.md` | draft |
-| 7 Unseen level (world 1) | `specs/dkl-ai-spec-phase7-unseen-level.md` | approved plan; test level Congo Carnage, never train on it |
+## Status
 
-Environment, folder layout and commands: `setup.md`.
-
-## Status: Phases 1 to 4 done (PPO training still to run), Phase 5 next
-
-Read the reports in `specs/` (phase1, phase2, phase3-4) first. Summary:
-
-- Memory map: all 9 required variables verified (`memory_map.yaml`). Player structure at 0xC600.
-- Framework (`dkl_core.env`): `DKLEnv` (Gymnasium), `run_sequence` (+ `PrefixCache`), `WorkerPool`
-  (`prefix_cache=True` for GA), observers `BackgroundCapture`, `ReplayRecorder`, `EpisodeLog`.
-- Backgrounds: `dkl-render` (full level from RAM/ROM/VRAM). Sprites: OAM block rule (tile = 2 x index
-  from index 0), cache in `data/sprites/`.
-- GA (`dkl_agents.ga`): `dkl-train-ga`, `dkl-ga-report`, re-record with `--rerecord-best/--rerecord-all`.
-- Go-Explore (`dkl_agents.goexplore`, Phase 5): `dkl-train-goexplore`, `dkl-goexplore-report`, `dkl-goexplore-video`.
-  Save-state loads must release all buttons (a save state keeps held buttons); press buttons in sorted order.
-- PPO (`dkl_agents.ppo`): `dkl-train-ppo configs/ppo/jungle_jaunt.yaml` in the GPU container (pixels, SB3).
-- PPO on a route (`dkl_agents.ppo.route_*`): reference route and waypoints from a Go-Explore archive, the 100% rules
-  ported into `DKLEnv` (test `test_route_env_replays_reference`), space-to-depth screen + sprite mask + RAM/route vector,
-  BC warm start, reverse curriculum + archive starts. Metrics in TensorBoard (`data/runs/<id>/tensorboard`).
-- Movies (`dkl_movie`): `dkl-render-movie <config>`, `dkl-ga-movies <experiment>`,
-  `dkl-export-viewer <experiment>`; viewer in `apps/viewer` (`npm --prefix apps/viewer run dev`).
-- Next: run PPO on the RTX 4080, then Phase 5 (`specs/dkl-ai-spec-phase5-bonus-rooms.md`): bonus rooms and time with Go-Explore.
+- Phases 1 to 5 done: memory map, framework, backgrounds, GA, Go-Explore (100% routes of levels 1 to 4), movies.
+- PPO: level 1 at 91% at 100% (mean 46.6 s). One policy for levels 1 to 3 (`configs/ppo/multi.yaml`), trained
+  one level at a time; level 2 first.
+- Phase 7 (current): an agent that finishes Congo Carnage without training on it. Never train on Congo Carnage.
 
 Useful helpers: `dkl_core.tools.explore` (teleport, cancel_enemy_hit, list_objects), save states in
 `data/states/`.
@@ -72,8 +48,8 @@ uv run dkl-render-movie configs/movie/generation_ghosts.yaml
 uv run dkl-export-viewer ga_jj_001 --every 5 --out apps/viewer/public/data
 uv run dkl-train-ppo configs/ppo/jungle_jaunt.yaml    # GPU container
 uv run dkl-train-ppo-route configs/ppo/jj_route.yaml  # PPO on the Go-Explore route (waypoints, curriculum, BC); resumes
-uv run dkl-train-ppo-route configs/ppo/jj_speed.yaml  # speed stage: faster 100% runs (STRATEGY.md 5.0.2); resumes
-uv run dkl-train-ppo-route configs/ppo/multi.yaml     # one policy for levels 1, 2 and 3 (STRATEGY.md 5.0.3); resumes
+uv run dkl-train-ppo-route configs/ppo/jj_speed.yaml  # speed stage: faster 100% runs (STRATEGY.md 4); resumes
+uv run dkl-train-ppo-route configs/ppo/multi.yaml     # one policy for levels 1, 2 and 3 (STRATEGY.md 5); resumes
 uv run dkl-ppo-race configs/ppo/ff_transfer.yaml --runs 100   # level 1 policy on level 2 (transfer test)
 uv run tensorboard --logdir data/runs --port 6006 --bind_all   # live training charts (port 6006 is forwarded)
 uv run dkl-ppo-race configs/ppo/jj_route.yaml --runs 256   # 256 runs of the latest checkpoint -> <id>_race_<N>M

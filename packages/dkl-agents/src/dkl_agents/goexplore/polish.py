@@ -10,7 +10,7 @@ level frames. Category = bonus mask | KONG letters << 2: 3 = both bonus rooms wi
 from the level start, so each finish is a complete route. The polish writes back to the
 Go-Explore run folder:
 
-  archive.pkl, finishes.json   cells reached faster and faster finishes (spec 7.5 step 3)
+  archive.pkl, finishes.json   cells reached faster and faster finishes (SPEC.md 7.2)
   polish/mask<m>/state.json    population and random state (resumable)
   polish/mask<m>/metrics.jsonl one line per generation
   polish/mask<m>/generations.jsonl  the best `record_top` runs of each generation (with genes)

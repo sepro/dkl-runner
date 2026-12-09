@@ -1,4 +1,4 @@
-# Phase 5, Track A: Go-Explore on Jungle Jaunt with the bonus rooms (spec Section 7).
+# Phase 5, Track A: Go-Explore on Jungle Jaunt with the bonus rooms (SPEC.md 7.2).
 experiment_id: goexplore_jj_001
 seed: 0
 workers: 2

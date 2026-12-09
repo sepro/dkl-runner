@@ -4,7 +4,7 @@ Usage: uv run dkl-goexplore-video goexplore_jj_001 [--mask 3] [--scale 3]
 
 This plays the stored action list from the level start and records the real emulator screen,
 with a small header (bonus mask, frame counter). The many-ghost movies of Phase 4 need replay
-files; those come with the movie panels (spec Section 11).
+files; those come with the movie panels (SPEC.md 10).
 """
 
 from __future__ import annotations

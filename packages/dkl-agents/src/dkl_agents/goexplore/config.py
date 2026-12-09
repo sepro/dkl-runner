@@ -104,7 +104,7 @@ class PolishConfig(StrictModel):
         "insert": 0.1,
     }
     max_generations: int = 1000
-    stall_generations: int = 50  # spec 7.5 step 4
+    stall_generations: int = 50  # SPEC.md 7.2
     record_top: int = Field(default=5, ge=0)  # best runs per generation kept for movies
 
 

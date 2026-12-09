@@ -1,4 +1,4 @@
-"""Phase 5 Go-Explore tests (spec Section 12: T03 to T08)."""
+"""Phase 5 Go-Explore tests (SPEC.md 7.2)."""
 
 import random
 import zlib
@@ -159,7 +159,7 @@ def test_chained_runs_replay_from_level_start(runner):  # T05 for entries found 
         assert replay.frames == arrival_.frames
 
 
-def test_polish_mutation_is_local_and_reproducible():  # spec 7.5
+def test_polish_mutation_is_local_and_reproducible():  # SPEC.md 7.2
     from dkl_agents.goexplore.config import PolishConfig
     from dkl_agents.goexplore.polish import mutate
 

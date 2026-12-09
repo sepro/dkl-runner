@@ -2,7 +2,7 @@
 
 Train AI agents to play Donkey Kong Land (Game Boy) in PyBoy, and make movies of many runs at once.
 
-Full details: [setup.md](setup.md). Specs: [specs/](specs/). Guidance for Claude Code: [CLAUDE.md](CLAUDE.md).
+Full details: [setup.md](setup.md). Spec: [SPEC.md](SPEC.md). Lessons: [STRATEGY.md](STRATEGY.md). Guidance for Claude Code: [CLAUDE.md](CLAUDE.md).
 
 ## Quick start (Windows 11 + Docker Desktop + WSL 2)
 
@@ -30,6 +30,6 @@ Full details: [setup.md](setup.md). Specs: [specs/](specs/). Guidance for Claude
    ```
 6. Open the game: browse to port 6080 (noVNC, password `vscode`), then run `uv run dkl-watch`.
 7. Start Claude Code in the container terminal with `claude` (log in once; the login is kept in a volume),
-   and ask it to read `specs/phase3-4-report.md`.
+   and ask it to read `SPEC.md`.
 
 If you ran `git init` after the container was built, also run `uv run pre-commit install` once.

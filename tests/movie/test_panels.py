@@ -1,4 +1,4 @@
-"""Phase 5 movie panels (spec Section 11, T10) and replay helpers (Section 10)."""
+"""Phase 5 movie panels (SPEC.md 10) and replay helpers."""
 
 import json
 

@@ -40,12 +40,8 @@ dkl-ai/
 ├─ .gitignore
 ├─ README.md
 ├─ setup.md                      this document
-├─ specs/
-│  ├─ dkl-ai-spec-phase1-memory-map.md
-│  ├─ dkl-ai-spec-phase2-background-capture.md
-│  ├─ dkl-ai-spec-phase3-training.md
-│  ├─ dkl-ai-spec-phase4-movie-tool.md
-│  └─ future_spec.md
+├─ SPEC.md                       specification (ASD-STE100)
+├─ STRATEGY.md                   training lessons
 ├─ packages/
 │  ├─ dkl-core/                  memory map, emulator, environment, observers, tools
 │  │  ├─ pyproject.toml
@@ -520,7 +516,7 @@ Keep the repository private while it contains save states or memory dumps.
 ## 12. First setup procedure
 
 1. Do the host setup procedure (Section 3.0).
-2. Create the repository in the WSL file system with the structure in Section 2. Copy the specs into `specs/`.
+2. Create the repository in the WSL file system with the structure in Section 2.
 3. Open the folder in VS Code from the Ubuntu terminal (`code .`). Select "Reopen in Container". Select the GPU configuration (this host has the RTX 4080). Use the CPU configuration if the GPU setup is not ready.
 4. Make sure that `uv run python --version` shows Python 3.12.
 5. Put your ROM dump in `data/rom/dkl.gb`. From Windows, open the WSL folder in Explorer at `\\wsl$\Ubuntu-24.04\home\<you>\code\dkl-ai\data\rom\`.

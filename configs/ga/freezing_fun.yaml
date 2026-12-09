@@ -1,4 +1,4 @@
-# Phase 6: GA on Freezing Fun (level 2, map 0x00), same recipe as Jungle Jaunt (STRATEGY.md 3).
+# Phase 6: GA on Freezing Fun (level 2, map 0x00), same recipe as Jungle Jaunt (STRATEGY.md 2).
 # Start state: natural gameplay after a Jungle Jaunt finish, DK active, Diddy in reserve.
 # A hit sets player_state 0x25 (S03) with or without a partner, so the partner changes nothing.
 experiment_id: ga_ff_001

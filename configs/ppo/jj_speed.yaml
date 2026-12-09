@@ -1,9 +1,9 @@
 # Speed stage on Jungle Jaunt: faster 100% runs (both rooms, KONG) from the ppo_route_jj_002 policy.
 # Starts from ppo_route_jj_002/ckpt_039750004 (34% at 100%, mean 3318 frames), the last checkpoint
-# before step S1, which broke the policy (STRATEGY.md 5.0.2). To set the run folder up again, copy that
+# before step S1, which broke the policy (STRATEGY.md 4). To set the run folder up again, copy that
 # checkpoint to checkpoints/, with route.pkl and train_state.json (frontier 0, curriculum_done true).
 # Run: uv run dkl-train-ppo-route configs/ppo/jj_speed.yaml      (resumes from the last checkpoint)
-experiment_id: ppo_route_jj_007   # 003: S2, 004: S2b, 005: S3, 006: S4, 007: S5 from 006 at 42.75 M (STRATEGY.md 5.0.2)
+experiment_id: ppo_route_jj_007   # 003: S2, 004: S2b, 005: S3, 006: S4, 007: S5 from 006 at 42.75 M (STRATEGY.md 4)
 
 level:
   save_state: jj_start_dk
@@ -40,7 +40,7 @@ reward:
   momentum: 3.0                  # S3: gain by building up to a run, lose it by breaking the run
   momentum_waypoint: 0.5         # S4: up to +0.5 per new waypoint at running speed (runs, enemy bounces)
   path_shaping: 2.0              # potential: minus distance to the reference path, in hard-spot run-ups
-  path_back: 24                  # 12 left the run-up from 86 without guidance (STRATEGY 5.0.1 step 11)
+  path_back: 24                  # 12 left the run-up from 86 without guidance (STRATEGY.md 4)
 
 starts: {level_start: 0.2, curriculum: 0.5, archive: 0.3, hard_spot: 0.05, hard_spot_back: 5,
          own_hard_spot: 0.25, own_back: 24, own_buffer: 32, own_capture_probability: 0.3}   # hard_spot: demo states before measured hard spots; own_hard_spot: the policy's own states there
@@ -51,14 +51,14 @@ bc:
   batch_size: 64
   learning_rate: 0.0003
   # Cloning during PPO only near hard spots: waypoints where training episodes fail often.
-  interleave_mode: hard_spots    # "all" memorised the demo (STRATEGY.md 5.0)
+  interleave_mode: hard_spots    # "all" memorised the demo (STRATEGY.md 4)
   interleave_batches: 4
   interleave_weight: 1.0
-  interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY 5.0.1)
-  hazard_threshold: 0.2           # 0.3 left waypoint 35 (0.27, half of level-start runs lost there) out (STRATEGY 5.0.1 step 14)
+  interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY.md 4)
+  hazard_threshold: 0.2           # 0.3 left waypoint 35 (0.27, half of level-start runs lost there) out (STRATEGY.md 4)
   hazard_min_visits: 30
   hazard_decay: 0.9995
-  hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY 5.0.1)
+  hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY.md 4)
 # The agent's own 100% finishes (recorded by the workers): extra cloning data, and SIL.
 # Step A (30.75 M): clone from them too (26.6% -> 42.6% rolling 100% rate). Step B (32.5 M): SIL on top.
 own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000}
