@@ -200,7 +200,7 @@ def _attributes(run_folder: Path) -> dict[tuple[int, int], dict]:
         table = pl.read_parquet(path)
         wanted = [
             "generation", "individual_id", "fitness", "max_x", "stop", "bonus_mask", "frames",
-            "letters", "target",
+            "letters", "target", "label", "progress",
         ]  # fmt: skip
         table = table.select([c for c in wanted if c in table.columns])
         for row in table.iter_rows(named=True):
@@ -277,6 +277,8 @@ def load_runs(config: DataConfig, selection: SelectionConfig) -> list[Run]:
                     "bonus_mask": attrs.get("bonus_mask"),
                     "letters": attrs.get("letters"),  # PPO races: KONG letters (bits K, O, N, G)
                     "target": attrs.get("target"),  # PPO races: 100% finish
+                    "label": attrs.get("label"),  # name in the standings
+                    "progress": attrs.get("progress"),  # PPO races: share of the route
                     "finish_seconds": (
                         attrs["frames"] / 60 if attrs.get("frames") is not None else None
                     ),

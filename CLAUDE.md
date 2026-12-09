@@ -18,6 +18,7 @@ The project runs in phases. Each phase has a spec in `specs/`, written in ASD-ST
 | 4 Multi-agent movie tool | `specs/dkl-ai-spec-phase4-movie-tool.md`, results in `specs/phase3-4-report.md` | done (MP4 renderer + browser viewer) |
 | 5 Bonus rooms and time (Go-Explore + GA polish, PPO from archive states) | `specs/dkl-ai-spec-phase5-bonus-rooms.md`, results in `specs/phase5-report.md` | Go-Explore, replays and bonus-room panels done (both bonus rooms 53.0 s, no bonus 38.8 s); next: PPO on the 4080 |
 | 6 to 7 | `specs/future_spec.md` | draft |
+| 7 Unseen level (world 1) | `specs/dkl-ai-spec-phase7-unseen-level.md` | approved plan; test level Congo Carnage, never train on it |
 
 Environment, folder layout and commands: `setup.md`.
 
@@ -54,6 +55,7 @@ uv run dkl-diff          # T3 RAM diff (interactive)
 uv run dkl-render --state jj_start_dk   # full level background -> data/backgrounds/map_01
 uv run dkl-sweep         # Mode T teleport sweep (gameplay capture check)
 uv run dkl-play --state jj_start_dk     # Mode H: play in the noVNC desktop and capture
+uv run dkl-record --state l4_world_map_ready --name world1   # play and record every input (S saves a level start)
 uv run dkl-random-agent configs/capture/random_agent.yaml --set parallel.workers=4
 uv run dkl-train-ga configs/ga/jungle_jaunt.yaml      # resumes from population.json
 uv run dkl-ga-report ga_jj_001                         # charts -> data/runs/ga_jj_001/report.png
@@ -70,9 +72,13 @@ uv run dkl-render-movie configs/movie/generation_ghosts.yaml
 uv run dkl-export-viewer ga_jj_001 --every 5 --out apps/viewer/public/data
 uv run dkl-train-ppo configs/ppo/jungle_jaunt.yaml    # GPU container
 uv run dkl-train-ppo-route configs/ppo/jj_route.yaml  # PPO on the Go-Explore route (waypoints, curriculum, BC); resumes
+uv run dkl-train-ppo-route configs/ppo/jj_speed.yaml  # speed stage: faster 100% runs (STRATEGY.md 5.0.2); resumes
+uv run dkl-train-ppo-route configs/ppo/multi.yaml     # one policy for levels 1, 2 and 3 (STRATEGY.md 5.0.3); resumes
+uv run dkl-ppo-race configs/ppo/ff_transfer.yaml --runs 100   # level 1 policy on level 2 (transfer test)
 uv run tensorboard --logdir data/runs --port 6006 --bind_all   # live training charts (port 6006 is forwarded)
 uv run dkl-ppo-race configs/ppo/jj_route.yaml --runs 256   # 256 runs of the latest checkpoint -> <id>_race_<N>M
 uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M       # race movie: colour = finish time, follows the fastest 100% run
+uv run dkl-ppo-records --movie                         # speed records over the training -> record list and race movie with standings
 uv run pytest            # tests; ROM tests skip when data/rom/dkl.gb is missing
 uv run ruff check --fix && uv run ruff format
 uv run pyright

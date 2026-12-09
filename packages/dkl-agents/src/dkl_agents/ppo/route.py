@@ -106,7 +106,8 @@ class Route:
 
 
 def route_path(config: RoutePPOConfig) -> Path:
-    return paths.run_dir(config.experiment_id) / "route.pkl"
+    name = f"route_{config.level_name}.pkl" if config.level_name else "route.pkl"
+    return paths.run_dir(config.experiment_id) / name
 
 
 def build_route(config: RoutePPOConfig, log=print) -> Route:

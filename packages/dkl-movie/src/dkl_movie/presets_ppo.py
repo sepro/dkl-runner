@@ -4,7 +4,8 @@ Usage: uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M [--out data/movies/..
 
 All runs start together. Colour = finish time, red-yellow-green (green fastest); runs that did
 not finish are grey. The camera follows the fastest 100% run (both bonus rooms and all KONG
-letters) into the bonus room panels.
+letters) into the bonus room panels. When no run reaches 100%, colour = share of the route, and the
+camera follows the furthest run.
 """
 
 from __future__ import annotations
@@ -19,19 +20,34 @@ from dkl_movie.presets_goexplore import data
 from dkl_movie.render import MovieRenderer
 
 
-def race_movie(experiment: str, out: Path, zoom: float = 3.0, speed: float = 1.0) -> Path:
+def race_movie(
+    experiment: str, out: Path, zoom: float = 3.0, speed: float = 1.0, title: str | None = None
+) -> Path:
     probe = MovieConfig.model_validate({"data": data(experiment, "replays")})
     runs = load_runs(probe.data, probe.selection)
     complete = [r for r in runs if r.attributes.get("target")]
-    if not complete:
-        raise SystemExit("no 100% run in this race: nothing to follow")
-    target = min(complete, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))
-    best = float(target.attributes.get("finish_seconds") or 0)
     finished = sum(r.attributes.get("finish_seconds") is not None for r in runs)
+    if complete:
+        target = min(complete, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))
+        best = float(target.attributes.get("finish_seconds") or 0)
+        color = {"attribute": "finish_seconds", "colormap": "RdYlGn_r", "opacity": 0.9}
+        text = (
+            f"PPO: {len(runs)} agents, {finished} finish, {len(complete)} at 100% "
+            f"(both rooms + KONG). Colour = finish time; camera follows the fastest 100% "
+            f"run ({best:.1f} s)"
+        )
+    else:  # nobody completes the level (transfer test): how far do they get?
+        target = max(runs, key=lambda r: float(r.attributes.get("progress") or 0))
+        furthest = float(target.attributes.get("progress") or 0)
+        color = {"attribute": "progress", "colormap": "RdYlGn", "opacity": 0.9}
+        text = (
+            f"PPO: {len(runs)} agents, {finished} finish, none at 100%. Colour = share of the "
+            f"route; camera follows the furthest run ({furthest:.0%})"
+        )
     config = MovieConfig.model_validate(
         {
             "data": data(experiment, "replays"),
-            "color": {"attribute": "finish_seconds", "colormap": "RdYlGn_r", "opacity": 0.9},
+            "color": color,
             "camera": {
                 "mode": "follow",
                 "target": target.key,
@@ -39,12 +55,7 @@ def race_movie(experiment: str, out: Path, zoom: float = 3.0, speed: float = 1.0
                 "smoothing": 0.25,
                 "others_opacity_when_following": 0.8,
             },
-            "overlays": {
-                "title": f"PPO: {len(runs)} agents, {finished} finish, {len(complete)} at 100% "
-                f"(both rooms + KONG). Colour = finish time; camera follows the fastest 100% "
-                f"run ({best:.1f} s)",
-                "death_marker_seconds": 1.5,
-            },
+            "overlays": {"title": title or text, "death_marker_seconds": 1.5},
             "output": {"width": 1536, "height": 864, "speed": speed, "file": str(out), "crf": 26},
         }
     )
@@ -58,11 +69,12 @@ def main() -> None:
     parser.add_argument("experiment_id")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--zoom", type=float, default=3.0)
+    parser.add_argument("--title", help="replaces the default title")
     args = parser.parse_args()
     root = data_root(MovieConfig.model_validate({"data": data(args.experiment_id, "replays")}).data)
     out = args.out or root / "movies" / args.experiment_id / "race_finish_time.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
-    print(race_movie(args.experiment_id, out, args.zoom))
+    print(race_movie(args.experiment_id, out, args.zoom, title=args.title))
     summary = root / "runs" / args.experiment_id / "race.json"
     if summary.exists():
         print(json.loads(summary.read_text()))

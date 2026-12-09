@@ -8,7 +8,7 @@ inputs (behaviour cloning warm start). Its cells are the waypoints of the progre
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, model_validator
@@ -26,6 +26,43 @@ class RouteSource(StrictModel):
     cell_width: int = 32  # must match the archive's cell size
     cell_height: int = 32
     max_archive_starts: int = Field(default=4000, ge=0)
+
+
+class TeacherSettings(StrictModel):
+    """A frozen policy that keeps a learned level from being forgotten (teacher.Teacher)."""
+
+    run: str  # run folder with the teacher's checkpoint
+    checkpoint: str  # file name in <run>/checkpoints/
+    weight: float = 1.0
+    batches: int = Field(default=8, ge=1)  # before every PPO update
+    batch_size: int = Field(default=256, ge=8)
+
+
+class LevelTask(StrictModel):
+    """One level of a multi-level run: its own route, workers, curriculum and evals."""
+
+    name: str = Field(pattern=r"^[a-z0-9]+$")  # short, e.g. "jj": in file names and charts
+    level: LevelConfig
+    route: RouteSource
+    envs: int = Field(ge=1)  # training workers that play this level
+    # True: the policy already plays this level (starts over the whole route, no curriculum).
+    learned: bool = False
+    teacher: TeacherSettings | None = None
+    # Until this training step the whole route of the level is cloned at every PPO update: the
+    # warm start of a fresh run (bc.epochs), for a level that joins a trained policy. Measured on
+    # ppo_multi_002: without it the frontiers of levels 2 and 3 stood still after 500 k steps.
+    warm_start_until: int = 0
+    # False: no momentum rewards and no cloning of fast passes on this level. A level is first
+    # learned, then made fast, as level 1 was: on ppo_multi_002 most runs on levels 2 and 3 ended
+    # in a pit, and the speed rewards pay for running at it.
+    speed: bool = True
+    # Replaces starts.level_start for this level (a weight next to curriculum and archive). On
+    # ppo_multi_002 level 3 got worse from the level start (31% to 20% of the route) while its
+    # practice finishes rose from 22% to 30%: only 14% of the episodes began at the level start.
+    level_start: float | None = Field(default=None, ge=0)
+    # Replaces starts.targeted.mode for this level. Learned levels never switch (no hard spots to
+    # find: they are held by the teacher).
+    targeted: Literal["off", "on", "after_stall"] | None = None
 
 
 class TargetConfig(StrictModel):
@@ -48,6 +85,17 @@ class RouteEnvSettings(StrictModel):
     mid_start_delay_max: int = 8
     # A waypoint counts if it is at most this many waypoints ahead: small shortcuts are allowed.
     lookahead: int = Field(default=20, ge=1)
+    # Random late inputs during play (user idea): with this probability a change of buttons comes 1
+    # to input_delay_max frames late, and the old buttons stay held until then (1 frame: 16.7 ms).
+    # Against memorised timing: a start delay only disturbs the beginning of a run. Training
+    # only: evals and races play without it (RoutePPOConfig.without_input_delay).
+    input_delay_probability: float = Field(default=0.0, ge=0, le=1)
+    input_delay_max: int = Field(default=3, ge=1)
+    # Adds the held buttons to the observation (A, how long A is held, B, rolling, in the air). The
+    # game jumps only on a new press of A, and the policy could not know that A was still held from
+    # the last jump: on level 3, 10 of 11 failed runs ran off a treetop with A held
+    # (ppo_multi_002 at 57.25 M). Older checkpoints are widened on a resume (widen.py).
+    button_inputs: bool = False
 
 
 class RewardSettings(StrictModel):
@@ -59,12 +107,44 @@ class RewardSettings(StrictModel):
     finish_time_base: int = 10_000
     damage: float = -10.0  # hit, death, fall out of a bonus room, unknown map
     step: float = -0.01
+    # No new waypoint for no_progress_frames (S06). None: the episode is only cut off, and PPO
+    # counts the value of going on from there, so to hang on a vine over a pit looked better than
+    # to try the jump (half of the level 3 test runs ended that way). A number: the run has failed
+    # like by a fall, with this reward and no value after it.
+    stall: float | None = None
     # Potential-based shaping in the run-up to measured hard spots: reward x (change of minus the
     # distance to the reference path, in 32 px units), within path_back waypoints before a spot.
     # Added because "caught or missed" told the policy nothing about how far off its jump into
     # the rope dip was (ppo_route_jj_002: rope failure rate flat at 0.6 over four steps).
     path_shaping: float = 0.0
     path_back: int = Field(default=12, ge=1)
+    # Potential-based reward for speed: momentum x (gamma x new potential - old potential), where
+    # the potential goes from 0 (walking) to 1 (running) and also grows through the roll that
+    # leads to a run. Breaking a roll or run with a hop costs at once, and running to and fro
+    # earns nothing (user idea; nothing paid for velocity before).
+    momentum: float = Field(default=0.0, ge=0)
+    # Sustained speed: extra reward per new waypoint x the momentum (0 to 1) at that moment. Every
+    # waypoint pays once, so running or bouncing in circles earns nothing. Pays for a kept run, and
+    # for a bounce off an enemy, which gives running speed in the air (a jump gives 1.34 to 1.62).
+    momentum_waypoint: float = Field(default=0.0, ge=0)
+
+
+class TargetedPractice(StrictModel):
+    """Which runs measure the hard spots for the hard-spot starts (hard_spot, own_hard_spot).
+
+    "all" episodes: most start from route states, which pass spots that runs from the level start
+    fail. On ppo_multi_002 level 2 lost 22 of 60 level-start runs at two Kritters (waypoints 46 and
+    56), but 7 of 7 runs from the route state at waypoint 44 passed: the failure rate over all
+    episodes stayed below the threshold, no spot was marked and the hard-spot starts never ran.
+    Targeted practice measures the spots from level-start episodes only.
+    """
+
+    # "off": all episodes; "on": level-start episodes; "after_stall": "off" until the level-start
+    # 100% rate of the evals stalls (then "on" for the rest of the run).
+    mode: Literal["off", "on", "after_stall"] = "off"
+    window: int = Field(default=8, ge=1)  # evals per rolling mean of the eval 100% rate
+    patience: int = Field(default=16, ge=1)  # evals without a new best rolling mean
+    min_gain: float = Field(default=0.02, ge=0)  # a new best must beat the old one by this much
 
 
 class StartMix(StrictModel):
@@ -92,6 +172,7 @@ class StartMix(StrictModel):
     own_back: int | None = None
     own_buffer: int = Field(default=32, ge=1)
     own_capture_probability: float = 0.3
+    targeted: TargetedPractice = TargetedPractice()
 
 
 class CurriculumSettings(StrictModel):
@@ -119,6 +200,7 @@ class BCSettings(StrictModel):
     # the route's actions. Keeps demo behaviour that PPO alone drifts away from (ppo_route_jj_002:
     # PPO unlearned the hidden rope into room 0x28 because "go right" pays everywhere else).
     interleave_batches: int = 0
+    warm_batches: int = Field(default=8, ge=1)  # per PPO update (LevelTask.warm_start_until)
     interleave_weight: float = 0.3
     interleave_until: int = 20_000_000  # the weight falls linearly to 0 at this step
     # "hard_spots": clone only demo samples just before waypoints where training episodes fail
@@ -162,6 +244,21 @@ class SILSettings(StrictModel):
     value_weight: float = 0.01
 
 
+class PaceSettings(StrictModel):
+    """Cloning for speed (pace.PaceMap): route samples where the agent is slower than the route,
+    and own samples from the fastest passes. Both only from 100% finishes."""
+
+    enabled: bool = False
+    batches: int = Field(default=4, ge=1)  # per PPO update, next to the hard-spot cloning
+    batch_size: int = Field(default=128, ge=8)
+    weight: float = 0.3
+    own_share: float = Field(default=0.5, ge=0, le=1)
+    window: int = Field(default=8, ge=2)  # waypoints per measured pass
+    min_excess: float = 8.0  # frames lost per window above which the route is cloned
+    quantile: float = Field(default=0.25, gt=0, lt=1)  # own passes this fast are cloned
+    min_passes: int = Field(default=20, ge=2)
+
+
 class EvalSettings(StrictModel):
     interval: int = 250_000  # env steps
     stochastic: int = 32
@@ -180,6 +277,10 @@ class RoutePPOConfig(StrictModel):
     experiment_id: str
     level: LevelConfig = LevelConfig()
     route: RouteSource
+    # Several levels with one policy (route_train: every worker plays one level). The level and
+    # route above are then those of the first task (set by load); ppo.n_envs is the sum of envs.
+    levels: list[LevelTask] = []
+    level_name: str | None = None  # set by for_level: this config describes one level of many
     target: TargetConfig = TargetConfig()
     env: RouteEnvSettings = RouteEnvSettings()
     reward: RewardSettings = RewardSettings()
@@ -188,15 +289,54 @@ class RoutePPOConfig(StrictModel):
     bc: BCSettings = BCSettings()
     own_runs: OwnRunSettings = OwnRunSettings()
     sil: SILSettings = SILSettings()
+    pace: PaceSettings = PaceSettings()
     eval: EvalSettings = EvalSettings()
     network: NetworkSettings = NetworkSettings()
     ppo: PPOSettings = PPOSettings(n_envs=14, gamma=0.995)
 
     @model_validator(mode="after")
     def _check(self) -> RoutePPOConfig:
+        names = [task.name for task in self.levels]
+        if len(set(names)) != len(names):
+            raise ValueError(f"levels: names must differ ({names})")
+        if self.levels and sum(task.envs for task in self.levels) != self.ppo.n_envs:
+            raise ValueError("levels: the envs must add up to ppo.n_envs")
         if self.starts.level_start + self.starts.curriculum + self.starts.archive <= 0:
             raise ValueError("starts: at least one share must be positive")
+        if self.env.input_delay_max >= self.env.frame_skip and self.env.input_delay_probability > 0:
+            raise ValueError("env: input_delay_max must be smaller than frame_skip")
+        if self.pace.enabled and not self.bc.enabled:
+            raise ValueError("pace: needs the route samples (bc.enabled)")
         return self
+
+    def for_level(self, task: LevelTask) -> RoutePPOConfig:
+        """The single-level config of one task (workers, curriculum, evals)."""
+        update: dict[str, Any] = {
+            "level": task.level,
+            "route": task.route,
+            "levels": [],
+            "level_name": task.name,
+        }
+        if not task.speed:
+            update["reward"] = self.reward.model_copy(
+                update={"momentum": 0.0, "momentum_waypoint": 0.0}
+            )
+            update["pace"] = self.pace.model_copy(update={"enabled": False})
+        starts: dict[str, Any] = {}
+        if task.level_start is not None:
+            starts["level_start"] = task.level_start
+        if task.targeted is not None:
+            starts["targeted"] = self.starts.targeted.model_copy(update={"mode": task.targeted})
+        if task.learned:
+            starts["targeted"] = self.starts.targeted.model_copy(update={"mode": "off"})
+        if starts:
+            update["starts"] = self.starts.model_copy(update=starts)
+        return self.model_copy(update=update)
+
+    def without_input_delay(self) -> RoutePPOConfig:
+        """For evals and races: the same conditions as before input delays existed."""
+        env = self.env.model_copy(update={"input_delay_probability": 0.0})
+        return self.model_copy(update={"env": env})
 
     @classmethod
     def load(cls, path: Path, overrides: list[str] | None = None) -> RoutePPOConfig:
@@ -208,4 +348,6 @@ class RoutePPOConfig(StrictModel):
             for part in parents:
                 target = target.setdefault(part, {})
             target[leaf] = yaml.safe_load(raw)
+        if data.get("levels") and "route" not in data:
+            data["level"], data["route"] = data["levels"][0]["level"], data["levels"][0]["route"]
         return cls.model_validate(data)

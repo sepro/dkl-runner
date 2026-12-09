@@ -20,6 +20,7 @@ dkl-ga-movies = "dkl_movie.presets:main"
 dkl-export-viewer = "dkl_movie.export:main"
 dkl-goexplore-movies = "dkl_movie.presets_goexplore:main"
 dkl-ppo-race-movie = "dkl_movie.presets_ppo:main"
+dkl-ppo-records = "dkl_movie.records:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -57,7 +57,15 @@ class MovieTypeConfig(Strict):
 class ColorConfig(Strict):
     # finish_seconds: level frames of the run / 60 (Go-Explore replays record them).
     attribute: Literal[
-        "generation", "fitness", "max_x", "rank", "stop", "single", "bonus_mask", "finish_seconds"
+        "generation",
+        "fitness",
+        "max_x",
+        "rank",
+        "stop",
+        "single",
+        "bonus_mask",
+        "finish_seconds",
+        "progress",  # PPO races: share of the reference route's waypoints reached
     ] = "generation"
     colormap: str = "viridis"
     value_range: tuple[float, float] | None = None
@@ -100,6 +108,7 @@ class OverlayConfig(Strict):
     finish_marker: bool = True
     target_info: bool = True
     title: str | None = None
+    standings: bool = False  # race table: position, label and gap to the leader
 
 
 class OutputConfig(Strict):

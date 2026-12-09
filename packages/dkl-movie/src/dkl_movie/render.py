@@ -27,6 +27,7 @@ from dkl_movie.draw import (
     hex_rgb,
     text_box,
 )
+from dkl_movie.standings import Standings
 
 EMU_FPS = 60
 # Readable on the full-brightness (white) background as well as on the dark parts.
@@ -83,6 +84,7 @@ class MovieRenderer:
         self._schedule()
         self._colors()
         self.font_size = max(12, out.height // 40)
+        self.standings = Standings(self.runs) if config.overlays.standings else None
 
     # --- timing ----------------------------------------------------------------------------
 
@@ -378,6 +380,8 @@ class MovieRenderer:
                 )
         canvas = Image.alpha_composite(canvas.convert("RGBA"), layer)
         self._overlays(canvas, group, frame_time, states, target)
+        if self.standings is not None:
+            self._standings(canvas, frame_time)
         return canvas.convert("RGB")
 
     def _trails(self, layer, view, rect, members, frame_time) -> None:
@@ -406,7 +410,7 @@ class MovieRenderer:
                 shared = {r.generation for r in group[3]}
                 generation = shared.pop() if len(shared) == 1 else None
             parts = [title]
-            if generation is not None:
+            if generation is not None and not cfg.overlays.standings:
                 parts.append(f"generation {generation}")
             parts.append(f"{len(group[3])} run{'s' if len(group[3]) != 1 else ''}")
             text_box(draw, (margin, y), "  ·  ".join(parts), size)
@@ -449,6 +453,31 @@ class MovieRenderer:
                     self.legend_items,
                     size - 2,
                 )
+
+    def _standings(self, canvas: Image.Image, frame_time: float) -> None:
+        assert self.standings is not None
+        size = self.font_size - 4
+        row, width = size + 8, size * 19
+        rows = self.standings.at(frame_time)
+        x = canvas.width - width - size
+        y = size
+        box = Image.new("RGBA", (width, row * len(rows) + 12), (0, 0, 0, 215))
+        canvas.alpha_composite(box, (x, y))
+        draw = ImageDraw.Draw(canvas)
+        labels = {r.key: str(r.attributes.get("label") or f"run {r.key}") for r in self.runs}
+        for position, standing in enumerate(rows, 1):
+            top = y + 6 + (position - 1) * row
+            draw.rectangle(
+                (x + 8, top + 2, x + 8 + size, top + 2 + size), fill=self.color_of[standing.key]
+            )
+            if standing.finished is not None:
+                time, color = f"{standing.finished:.2f} s", (255, 255, 255)
+            else:
+                time = "leader" if position == 1 else f"+{standing.gap:.1f}"
+                color = (200, 200, 200)
+            draw.text((x + 18 + size, top), f"{position}", font=font(size), fill=color)
+            draw.text((x + 18 + size * 3, top), labels[standing.key], font=font(size), fill=color)
+            draw.text((x + width - 10, top), time, font=font(size), fill=color, anchor="ra")
 
     # --- output ----------------------------------------------------------------------------
 

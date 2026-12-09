@@ -40,5 +40,10 @@ def run_dir(experiment_id: str) -> Path:
     return data_dir() / "runs" / experiment_id
 
 
+def recordings_dir() -> Path:
+    """Human play with every input (dkl-record)."""
+    return data_dir() / "recordings"
+
+
 def movies_dir() -> Path:
     return data_dir() / "movies"

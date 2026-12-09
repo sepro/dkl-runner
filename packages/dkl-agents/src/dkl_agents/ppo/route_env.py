@@ -52,10 +52,15 @@ from ..goexplore.runner import (
 from .route import CLIMBING_ROPE, Route
 from .route_config import RewardSettings, RouteEnvSettings, RoutePPOConfig
 
-SWIMMING = 0x22  # player_state value (memory_map.yaml, V06)
+SWIMMING, ROLLING, ON_GROUND = 0x22, 0x27, 0x28  # player_state value (memory_map.yaml, V06)
 LCDC, WY = 0xFF40, 0xFF4A  # hardware registers: LCD control, window (HUD) top line
 DAMAGE_STOPS = frozenset({"S01", "S02", "S03", "S04", "S08", "S13"})
 VECTOR_SIZE = 30
+BUTTON_INPUTS = 5  # extra values with env.button_inputs, after the others (a teacher cuts them off)
+JUMPING = 0x29  # player_state value
+WALK_SPEED, FULL_SPEED = 1.34, 2.25  # px per frame (measured)
+ROLL_FRAMES = 35  # a roll from standing turns into a run after this many frames with B held
+RUN_SPEED = 2.0  # px per frame: running is 2.25, a roll from standing 1.66, walking 1.34 (measured)
 
 # Screen shade -> darkness. PyBoy draws the 4 DMG shades as 255, 153, 85, 0 (measured). Darker =
 # higher, so the empty (white) background is 0.
@@ -111,6 +116,14 @@ class RouteTracker:
             if self.level.fall_fails_room:
                 self._room_floor(start.map_id)
         self.last_progress_frame = 0
+        self.frames = self.run_frames = self.jump_frames = 0
+        self.previous_x = start.x
+        self.speed = 0.0  # px per frame, either direction, on the last frame
+        self.roll_frames = 0  # length of the current roll
+        self.ground_momentum = 0.0  # on the last frame on the ground
+        self.fall_momentum = 0.0  # kept from the ground while falling off a ledge
+        self.previous_y = start.y
+        self.waypoint_momentum = 0.0  # since the last reward: waypoints gained x momentum
         self.ahead = 0.0  # frames ahead of the reference at the last waypoint
         self.max_x, self.max_x_frame = start.x, 0
         self.stop: str | None = None
@@ -136,6 +149,21 @@ class RouteTracker:
                 self.mask |= 1 << bit
             elif bit is not None and self.level.room_fall_ends_run and not stop:
                 stop = "S13"
+        self.frames += 1
+        speed = abs(state.x - self.previous_x)
+        # 8 and more: a map change moves the Kong across the world in one frame.
+        self.speed = speed if speed < 8 else 0.0
+        if player_state != JUMPING or state.y < self.previous_y:
+            self.fall_momentum = 0.0  # on the ground, or rising: a jump or a bounce
+        elif self.previous_state in (ROLLING, ON_GROUND):
+            self.fall_momentum = self.ground_momentum  # ran or rolled off a ledge
+        self.previous_y = state.y
+        self.roll_frames = self.roll_frames + 1 if player_state == ROLLING else 0
+        if player_state in (ROLLING, ON_GROUND):
+            self.ground_momentum = self.momentum()
+        self.run_frames += self.speed >= RUN_SPEED
+        self.jump_frames += player_state == JUMPING
+        self.previous_x = state.x
         self.previous_map, self.previous_state = map_id, player_state
 
         # OR: the letter byte reads 0 for some frames at a room transition, and letters are never
@@ -160,11 +188,24 @@ class RouteTracker:
 
     def clear_events(self) -> None:
         self.waypoints_gained = 0
+        self.waypoint_momentum = 0.0
         self.new_bits = 0
         self.new_letters = 0
 
     def level_frames(self, state: GameState) -> int:
         return self.frame_offset + state.frame
+
+    def momentum(self) -> float:
+        """0 at walking speed or less, 1 at running speed. A roll counts as a run in the making.
+
+        A fall off a ledge keeps the momentum of the ground: it is as slow as a jump (1.62) but half
+        as long, and it lands in a full run.
+        """
+        speed = (self.speed - WALK_SPEED) / (FULL_SPEED - WALK_SPEED)
+        # A roll whose B was released stops dead: the potential then drops to 0 at once.
+        roll = min(self.roll_frames / ROLL_FRAMES, 1.0) if self.speed > WALK_SPEED else 0.0
+        fall = self.fall_momentum if self.speed > WALK_SPEED else 0.0
+        return float(np.clip(max(speed, roll, fall), 0.0, 1.0))
 
     def target_met(self) -> bool:
         return self.route.meets_target(self.mask, self.letters)
@@ -185,6 +226,8 @@ class RouteTracker:
             "stop": self.stop,
             "finished": finished,
             "target": finished and self.target_met(),
+            "run_share": self.run_frames / max(self.frames, 1),
+            "jump_share": self.jump_frames / max(self.frames, 1),
         }
 
     def _advance(self, state: GameState) -> None:
@@ -205,6 +248,7 @@ class RouteTracker:
             return
         best = max(ahead)  # the furthest match: a shortcut is worth its skipped waypoints
         self.waypoints_gained += best - self.waypoint
+        self.waypoint_momentum += (best - self.waypoint) * self.momentum()
         self.waypoint = best
         self.last_progress_frame = state.frame
         self.ahead = float(self.route.waypoints[best].frames - self.level_frames(state))
@@ -250,15 +294,18 @@ class RouteTracker:
 
 
 class RouteReward(RewardFunction):
-    def __init__(self, tracker: RouteTracker, settings: RewardSettings) -> None:
+    def __init__(self, tracker: RouteTracker, settings: RewardSettings, gamma: float = 1.0) -> None:
         self.tracker = tracker
         self.settings = settings
+        self.gamma = gamma
+        self._momentum = 0.0
         self.hard_spots: list[int] = []  # set by RouteEnv.set_hard_spots
         self._segments: dict[int, np.ndarray] = {}  # hard spot -> (n, 3) map, x, y of the path
         self._potential = 0.0
 
     def reset(self, state: GameState) -> None:
         self._potential = self.potential(state)
+        self._momentum = self.tracker.momentum()
 
     def potential(self, state: GameState) -> float:
         """Minus the distance to the reference path (32 px units) before a hard spot, else 0."""
@@ -286,10 +333,16 @@ class RouteReward(RewardFunction):
     def __call__(self, previous: GameState, current: GameState, stop: str | None) -> float:
         t, s = self.tracker, self.settings
         reward = s.step + s.waypoint * t.waypoints_gained
+        reward += s.momentum_waypoint * t.waypoint_momentum
         if s.path_shaping > 0:
             potential = self.potential(current)
             reward += s.path_shaping * (potential - self._potential)
             self._potential = potential
+        if s.momentum > 0:
+            # 0 at the end of an episode: the potential then never changes which policy is best.
+            momentum = 0.0 if stop else t.momentum()
+            reward += s.momentum * (self.gamma * momentum - self._momentum)
+            self._momentum = momentum
         reward += s.bonus_room * t.new_bits + s.letter * t.new_letters
         t.clear_events()
         if stop == "S05" and t.target_met():
@@ -298,6 +351,8 @@ class RouteReward(RewardFunction):
             )
         elif stop in DAMAGE_STOPS:
             reward += s.damage
+        elif stop == "S06" and s.stall is not None:
+            reward += s.stall
         return reward
 
 
@@ -317,13 +372,21 @@ class RouteObservation(ObservationBuilder):
         self.stack = settings.stack
         self.frames: deque[np.ndarray] = deque(maxlen=self.stack)
         self.last_xy = (0.0, 0.0)
+        self.button_inputs = settings.button_inputs
+        self.pressed: set[str] = set()  # buttons held at the observation, set by RouteEnv
+        self.a_steps = 0  # observations in a row with A held
 
     def space(self) -> gym.spaces.Dict:
         h, w = self.rows // 2, 80
         return gym.spaces.Dict(
             {
                 "screen": gym.spaces.Box(0, 255, (h, w, 5 * self.stack), np.uint8),
-                "vector": gym.spaces.Box(-10.0, 10.0, (VECTOR_SIZE,), np.float32),
+                "vector": gym.spaces.Box(
+                    -10.0,
+                    10.0,
+                    (VECTOR_SIZE + BUTTON_INPUTS * self.button_inputs,),
+                    np.float32,
+                ),
             }
         )
 
@@ -333,6 +396,7 @@ class RouteObservation(ObservationBuilder):
             self.frames.clear()
             self.frames.extend([frame] * self.stack)
             self.last_xy = (state.x, state.y)
+            self.a_steps = 0
         else:
             self.frames.append(frame)
         vector = self._vector(state)
@@ -394,6 +458,15 @@ class RouteObservation(ObservationBuilder):
                 float(same),
             ]
         values += [t.progress(), np.clip(t.ahead / 600, -3, 3)]
+        if self.button_inputs:
+            self.a_steps = self.a_steps + 1 if "a" in self.pressed else 0
+            values += [
+                "a" in self.pressed,
+                min(self.a_steps / 8, 1.0),  # 32 frames: the longest hold that makes a jump higher
+                "b" in self.pressed,
+                ps == ROLLING,
+                ps == JUMPING,
+            ]
         return np.asarray(values, np.float32)
 
 
@@ -422,12 +495,14 @@ class RouteEnv(DKLEnv):
         super().__init__(
             env_config,
             observation=RouteObservation(self.tracker, settings),
-            reward=RouteReward(self.tracker, config.reward),
+            reward=RouteReward(self.tracker, config.reward, config.ppo.gamma),
             action_set=EXTENDED_ACTION_SET,
             experiment_id=config.experiment_id,
             worker_id=worker_id,
             stops=self.tracker,
         )
+        if config.reward.stall is not None:
+            self.terminating_stops = self.terminating_stops | {"S06"}
         self.tracker.bind(self.emulator)
         self.eval_mode = eval_mode
         self.frontier = max(len(route.waypoints) - 1 - config.curriculum.span, 0)
@@ -444,7 +519,9 @@ class RouteEnv(DKLEnv):
         self._capture_offset = 1
         # Own 100% finishes for cloning and SIL (OwnRunSettings, SILSettings): the steps of the
         # current episode, and finished 100% episodes waiting for the trainer (pop_successes).
-        self._record_runs = not eval_mode and (config.own_runs.clone or config.sil.enabled)
+        self._record_runs = not eval_mode and (
+            config.own_runs.clone or config.sil.enabled or config.pace.enabled
+        )
         self._episode: list[tuple[bytes, np.ndarray, int, int, float]] = []
         self._successes: list[dict[str, Any]] = []
         self._last_observation: dict[str, np.ndarray] | None = None
@@ -524,13 +601,29 @@ class RouteEnv(DKLEnv):
 
     def step(self, action: int) -> tuple[Any, float, bool, bool, dict[str, Any]]:
         waypoint = self.tracker.waypoint  # at the observation the policy acted on
-        result = super().step(action)
+        result = self._play(int(action))
         if not self.eval_mode and not self.done:
             self._capture_own_state()
         if self._record_runs:
             self._record_step(int(action), waypoint, float(result[1]))
             self._last_observation = result[0]
         return result
+
+    def _play(self, action: int) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        """One env step; a change of action can come some frames late (input_delay_*)."""
+        settings = self.route_config.env
+        previous = self._last_action
+        if (
+            settings.input_delay_probability > 0
+            and previous is not None
+            and action != previous
+            and self.np_random.random() < settings.input_delay_probability
+        ):
+            late = int(self.np_random.integers(1, settings.input_delay_max + 1))
+            return self.step_segments(
+                [(previous, late, self._hold_phase), (action, settings.frame_skip - late, 0)]
+            )
+        return super().step(action)
 
     def _record_step(self, action: int, waypoint: int, reward: float) -> None:
         observation = self._last_observation
@@ -638,6 +731,11 @@ class RouteEnv(DKLEnv):
             )
         wp = self.route.waypoints[index]
         return StartInfo("curriculum", index, wp.frames, wp.bonus_mask, wp.letters), wp.state
+
+    def _observation(self) -> Any:
+        assert isinstance(self.observation_builder, RouteObservation)
+        self.observation_builder.pressed = set(self._pressed)
+        return super()._observation()
 
     def _info(self, stop: str | None) -> dict[str, Any]:
         info = super()._info(stop)

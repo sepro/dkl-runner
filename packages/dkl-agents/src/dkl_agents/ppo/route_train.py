@@ -6,6 +6,11 @@ Usage:
 
 The run resumes from its latest checkpoint (curriculum frontier included); --fresh starts over.
 
+Several levels with one policy (`levels` in the config, configs/ppo/multi.yaml): every worker plays
+one level, and each level has its own route, curriculum, hard spots, own runs and evals
+(`LevelTrainer`). Its evals go to data/runs/<experiment_id>_<level>/. The policy gets no level
+number: it has to go by the screen and the route, so that it can also play a new level.
+
 Steps:
   1. Reference route from the Go-Explore archive -> route.pkl (waypoints, start states).
   2. Behaviour cloning warm start on the route (first start only).
@@ -24,21 +29,28 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import time
 from collections import deque
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from dkl_core import paths
 from dkl_core.observers import EpisodeLog
 from dkl_core.runs import finish_run, start_run
 
-from .hard_spots import HazardMap
+from .hard_spots import HazardMap, stalled
 from .own_runs import OwnRunBuffer
+from .pace import PaceMap
 from .route import load_or_build, route_path
-from .route_config import RoutePPOConfig
+from .route_config import RoutePPOConfig, TeacherSettings
+
+if TYPE_CHECKING:
+    from .teacher import Teacher
 
 EVAL_WORKER_BASE = 90
 
@@ -108,6 +120,8 @@ class EpisodeStats:
             logger.record(
                 "starts_level/mean_frames", float(np.mean([r["level_frames"] for r in level]))
             )
+            for share in ("run_share", "jump_share"):
+                logger.record(f"starts_level/{share}", float(np.mean([r[share] for r in level])))
 
 
 DAMAGE = {"S01", "S02", "S03", "S04", "S08", "S13"}
@@ -135,33 +149,50 @@ def eval_plan(config: RoutePPOConfig, checkpoint: int, count: int, deterministic
     return plans
 
 
-def evaluate(model, venv, config: RoutePPOConfig, folder: Path, checkpoint: int) -> dict:
-    """Runs from the level start with random start delays, recorded for the movie tool."""
-    results: list[dict[str, Any]] = []
-    parts: list[Any] = []
-    envs = venv.num_envs
+@dataclass(frozen=True)
+class EvalGroup:
+    """Eval workers that play one level, and where its recordings go."""
+
+    folder: Path
+    workers: list[int]
+
+
+def evaluate(
+    model, venv, config: RoutePPOConfig, groups: list[EvalGroup], checkpoint: int
+) -> list[dict[str, Any]]:
+    """Runs from the level start with random start delays, recorded for the movie tool.
+
+    One summary per group. The groups play at the same time.
+    """
+    group_of = {worker: g for g, group in enumerate(groups) for worker in group.workers}
+    results: list[list[dict[str, Any]]] = [[] for _ in groups]
+    parts: list[list[Any]] = [[] for _ in groups]
     for count, deterministic in (
         (config.eval.stochastic, False),
         (config.eval.deterministic, True),
     ):
         if count <= 0:
             continue
-        plans = eval_plan(config, checkpoint, count, deterministic, envs)
-        for i, plan in enumerate(plans):
-            venv.env_method("begin_eval", str(folder), plan, indices=[i])
-        remaining = [len(p) for p in plans]
+        remaining = [0] * venv.num_envs
+        for group in groups:
+            plans = eval_plan(config, checkpoint, count, deterministic, len(group.workers))
+            for worker, plan in zip(group.workers, plans, strict=True):
+                venv.env_method("begin_eval", str(group.folder), plan, indices=[worker])
+                remaining[worker] = len(plan)
         observation = venv.reset()
         while any(remaining):
             actions, _ = model.predict(observation, deterministic=deterministic)
             observation, _, dones, infos = venv.step(actions)
             for i, done in enumerate(dones):
                 if done and infos[i].get("recorded") and remaining[i] > 0:
-                    results.append(infos[i]["route"] | {"deterministic": deterministic})
+                    summary = infos[i]["route"] | {"deterministic": deterministic}
+                    results[group_of[i]].append(summary)
                     remaining[i] -= 1
-        for worker_parts in venv.env_method("end_eval"):
-            parts += [part for name, part in worker_parts if name == "EpisodeLog"]
-    EpisodeLog.merge(parts)
-    return summarize_eval(results)
+        for i, worker_parts in enumerate(venv.env_method("end_eval")):
+            parts[group_of[i]] += [part for name, part in worker_parts if name == "EpisodeLog"]
+    for group_parts in parts:
+        EpisodeLog.merge(group_parts)
+    return [summarize_eval(group_results) for group_results in results]
 
 
 def summarize_eval(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -181,6 +212,9 @@ def summarize_eval(results: list[dict[str, Any]]) -> dict[str, Any]:
         "median_target_frames": float(np.median(target)) if target else None,
         "best_finish_frames": min(finished) if finished else None,
     }
+    complete = [r for r in results if r["target"]]
+    for share in ("run_share", "jump_share"):  # of the 100% runs
+        summary[share] = float(np.mean([r[share] for r in complete])) if complete else None
     for bit in range(3):
         summary[f"room{bit}_rate"] = float(
             np.mean([r["bonus_mask"] >> bit & 1 for r in stochastic])
@@ -254,18 +288,20 @@ class InterleavedBC:
         s = self.settings
         return max(0.0, s.interleave_weight * (1 - steps / s.interleave_until))
 
-    def step(self, steps: int, logger) -> None:
+    def step(self, steps: int, logger, warm_start: bool = False) -> None:
+        """Cloning at hard spots; `warm_start`: the whole route, no own runs, more batches."""
         import torch
 
         weight = self.weight(steps)
-        samples = self.sample_weights()
+        samples = np.ones(len(self.waypoints)) if warm_start else self.sample_weights()
+        batches = self.settings.warm_batches if warm_start else self.settings.interleave_batches
         logger.record("bc/cloned_share", float((samples > 0).mean()))
         own_weights = None
-        if self.own is not None and len(self.own):
+        if self.own is not None and len(self.own) and not warm_start:
             own_weights = self.sample_weights(self.own.column("waypoints").astype(int))
             if own_weights.sum() <= 0:
                 own_weights = None
-        if self.settings.interleave_batches <= 0 or weight <= 0:
+        if batches <= 0 or weight <= 0:
             return
         if samples.sum() <= 0 and own_weights is None:
             return
@@ -285,7 +321,7 @@ class InterleavedBC:
         policy = self.model.policy
         policy.set_training_mode(True)
         losses = []
-        for _ in range(self.settings.interleave_batches):
+        for _ in range(batches):
             parts_obs, parts_targets = [], []
             if n_demo:
                 assert probabilities is not None
@@ -313,6 +349,84 @@ class InterleavedBC:
         logger.record("bc/interleave_loss", float(np.mean(losses)))
         logger.record("bc/interleave_weight", weight)
         logger.record("bc/own_share_drawn", n_own / size)
+
+
+class PaceCloning:
+    """Cloning minibatches weighted by time lost or gained (PaceSettings, pace.PaceMap)."""
+
+    def __init__(
+        self,
+        model,
+        config: RoutePPOConfig,
+        data: dict,
+        actions: np.ndarray,
+        waypoints: np.ndarray,
+        own: OwnRunBuffer,
+        reference: np.ndarray,
+    ) -> None:
+        s = self.settings = config.pace
+        self.model = model
+        self.data, self.actions, self.waypoints = data, actions, waypoints
+        self.own = own
+        self.map = PaceMap(
+            reference, config.env.frame_skip, s.window, s.min_excess, s.quantile, s.min_passes
+        )
+        self.rng = np.random.default_rng(config.ppo.seed + 4)
+        self.measured = -1  # own.added_episodes at the last measurement
+        self.own_weights = np.zeros(0)
+
+    def step(self, logger) -> None:
+        import torch
+
+        if self.measured != self.own.added_episodes:
+            episodes = [e["waypoints"] for e in self.own.episodes]
+            self.map.update(episodes)
+            self.own_weights = self.map.own_weights(episodes)
+            self.measured = self.own.added_episodes
+        s = self.settings
+        demo_weights = self.map.demo_weights(self.waypoints)
+        logger.record("pace/slow_waypoints", len(self.map.slow()))
+        logger.record("pace/slowest", int(self.map.excess.argmax()))
+        logger.record("pace/max_excess", float(self.map.excess.max()))
+        has_demo = s.own_share < 1 and demo_weights.sum() > 0
+        has_own = self.own_weights.sum() > 0
+        if not has_demo and not has_own:
+            return
+        n_own = round(s.batch_size * s.own_share) if has_demo else s.batch_size
+        n_own = n_own if has_own else 0
+        n_demo = s.batch_size - n_own
+        policy = self.model.policy
+        policy.set_training_mode(True)
+        losses: dict[str, list[float]] = {"demo": [], "own": []}
+        for _ in range(s.batches):
+            loss = torch.zeros((), device=policy.device)
+            if n_demo:
+                rows = self.rng.choice(
+                    len(demo_weights), n_demo, p=demo_weights / demo_weights.sum()
+                )
+                batch = {key: value[rows] for key, value in self.data.items()}
+                loss = loss + self._loss(batch, self.actions[rows], losses["demo"]) * n_demo
+            if n_own:
+                p = self.own_weights / self.own_weights.sum()
+                batch, actions, _ = self.own.batch(self.rng.choice(len(p), n_own, p=p))
+                loss = loss + self._loss(batch, actions, losses["own"]) * n_own
+            policy.optimizer.zero_grad()
+            (s.weight * loss / s.batch_size).backward()
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), self.model.max_grad_norm)
+            policy.optimizer.step()
+        for name, values in losses.items():
+            if values:
+                logger.record(f"pace/{name}_loss", float(np.mean(values)))
+
+    def _loss(self, observations: dict, actions: np.ndarray, log: list[float]):
+        import torch
+
+        policy = self.model.policy
+        obs, _ = policy.obs_to_tensor(observations)
+        targets = torch.as_tensor(actions, device=policy.device)
+        loss = -policy.get_distribution(obs).log_prob(targets).mean()
+        log.append(loss.item())
+        return loss
 
 
 class SelfImitation:
@@ -405,6 +519,271 @@ def latest_checkpoint(folder: Path) -> Path | None:
     return checkpoints[-1] if checkpoints else None
 
 
+class ScopedLogger:
+    """Puts a level's charts in their own group: "ff/eval/target_rate"."""
+
+    def __init__(self, logger, scope: str | None) -> None:
+        self.logger = logger
+        self.prefix = f"{scope}/" if scope else ""
+
+    def record(self, key: str, value: Any) -> None:
+        self.logger.record(self.prefix + key, value)
+
+
+class LevelTrainer:
+    """Everything the trainer keeps per level: curriculum, hard spots, own runs, cloning, evals."""
+
+    def __init__(
+        self,
+        config: RoutePPOConfig,  # single-level config (RoutePPOConfig.for_level)
+        workers: list[int],
+        eval_workers: list[int],
+        saved: dict[str, Any],
+        learned: bool = False,
+        teacher: TeacherSettings | None = None,
+        warm_start_until: int = 0,
+    ) -> None:
+        self.config = config
+        self.name = config.level_name
+        self.workers = workers
+        self.folder = paths.run_dir(config.experiment_id)
+        route = load_or_build(config)
+        self.route_file = route_path(config)
+        self.n_waypoints = len(route.waypoints)
+        self.reference_frames = np.array([w.frames for w in route.waypoints] + [route.frames])
+        if learned and "frontier" not in saved:
+            saved = {"frontier": 0, "curriculum_done": True}
+        self.curriculum = Curriculum(config, self.n_waypoints, saved.get("frontier"))
+        self.curriculum_done = bool(saved.get("curriculum_done", False))
+        bc = config.bc
+        self.hazard = HazardMap(
+            self.n_waypoints,
+            bc.hazard_decay,
+            bc.hazard_threshold,
+            bc.hazard_min_visits,
+            bc.hazard_lead,
+        )
+        # The same map from level-start episodes only: where runs that arrive on their own fail
+        # (TargetedPractice). Always measured, so it is ready when a stall switches it on.
+        self.arrival = HazardMap(
+            self.n_waypoints,
+            bc.hazard_decay,
+            bc.hazard_threshold,
+            bc.hazard_min_visits,
+            bc.hazard_lead,
+            span=bc.hazard_lead,  # losses soon after the waypoint, not only at it
+        )
+        suffix = f"_{self.name}" if self.name else ""
+        self.hazard_file = self.folder / f"hard_spots{suffix}.json"
+        self.arrival_file = self.folder / f"hard_spots{suffix}_arrival.json"
+        targeted = config.starts.targeted
+        self.targeted = targeted.mode == "on" or (
+            targeted.mode == "after_stall" and bool(saved.get("targeted", False))
+        )
+        self.eval = EvalGroup(
+            paths.run_dir(config.experiment_id + suffix) if self.name else self.folder, eval_workers
+        )
+        self.eval.folder.mkdir(parents=True, exist_ok=True)
+        # Eval 100% rates of this run so far: the stall test of TargetedPractice.
+        self.eval_rates: list[float] = []
+        eval_file = self.eval.folder / "eval.jsonl"
+        if eval_file.exists():
+            for line in eval_file.read_text().splitlines():
+                if line.strip():
+                    self.eval_rates.append(float(json.loads(line)["target_rate"]))
+        level_file = paths.run_dir(config.route.archive_run) / "level.json"
+        if self.name and level_file.exists():  # main map and panels for the movie tool
+            shutil.copy(level_file, self.eval.folder / "level.json")
+        self.stats = EpisodeStats()
+        self.last_spots = ""
+        self.own_buffer: OwnRunBuffer | None = None
+        self.interleaved: InterleavedBC | None = None
+        self.pace: PaceCloning | None = None
+        self.sil: SelfImitation | None = None
+        self.warm_start_until = warm_start_until
+        self.teacher_settings = teacher
+        self.teacher: Teacher | None = None  # loaded in setup (needs torch)
+
+    def label(self) -> str:
+        return f"{self.name}: " if self.name else ""
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "frontier": self.curriculum.frontier,
+            "curriculum_done": self.curriculum_done,
+            "targeted": self.targeted,
+        }
+
+    def setup(self, model, venv, resumed: bool, logger) -> None:
+        """Cloning data and own-run buffer; needs the model and the running workers."""
+        config = self.config
+        bc = config.bc
+        venv.env_method(
+            "set_frontier", self.curriculum.frontier, self.curriculum_done, indices=self.workers
+        )
+        if resumed and self.hazard_file.exists():
+            self.hazard.load(self.hazard_file)
+        if resumed and self.arrival_file.exists():
+            self.arrival.load(self.arrival_file)
+        if self.targeted:
+            print(f"{self.label()}targeted practice: hard spots from level-start runs")
+        if config.own_runs.clone or config.sil.enabled or config.pace.enabled:
+            screen_shape = venv.observation_space["screen"].shape
+            self.own_buffer = OwnRunBuffer(config.own_runs.buffer_samples, tuple(screen_shape))
+        # "is not None": the buffer has __len__, so an empty one is falsy (SIL never ran,
+        # 32.5-38.25 M).
+        if config.sil.enabled and self.own_buffer is not None:
+            self.sil = SelfImitation(model, config, self.own_buffer)
+        if self.teacher_settings is not None:
+            from .teacher import Teacher
+
+            t = self.teacher_settings
+            checkpoint = paths.run_dir(t.run) / "checkpoints" / t.checkpoint
+            self.teacher = Teacher(
+                model, checkpoint, t, self.workers, self.own_buffer, config.ppo.seed + 5
+            )
+            print(f"{self.label()}teacher {t.run}/{t.checkpoint}")
+        if not bc.enabled and bc.interleave_batches <= 0:
+            return
+        data, actions, sample_waypoints = demo_data(config, self.route_file)
+        if not resumed and bc.enabled:
+            pretrain_bc(model, config, data, actions, logger)
+        if bc.interleave_batches > 0:
+            self.interleaved = InterleavedBC(
+                model, config, data, actions, sample_waypoints, self.hazard, self.own_buffer
+            )
+        if config.pace.enabled and self.own_buffer is not None:
+            self.pace = PaceCloning(
+                model,
+                config,
+                data,
+                actions,
+                sample_waypoints,
+                self.own_buffer,
+                self.reference_frames,
+            )
+
+    def add_episode(self, summary: dict[str, Any], steps: int, venv) -> None:
+        self.stats.rows.append(summary)
+        self.hazard.add(summary)
+        if summary["start_mode"] == "level":
+            self.arrival.add(summary)
+        if self.curriculum.add(summary):
+            venv.env_method("set_frontier", self.curriculum.frontier, False, indices=self.workers)
+            print(f"step {steps:>10,}  {self.label()}frontier -> {self.curriculum.frontier}")
+
+    def check_curriculum(self, steps: int, venv) -> None:
+        if self.curriculum.done and not self.curriculum_done:
+            self.curriculum_done = True
+            venv.env_method("set_frontier", 0, True, indices=self.workers)
+            print(f"step {steps:>10,}  {self.label()}curriculum complete")
+
+    def rollout_end(self, steps: int, venv, logger: ScopedLogger, imitate: bool) -> None:
+        """Before the PPO update: collect own runs, clone (if it is this level's turn), log."""
+        if self.own_buffer is not None:
+            added = 0
+            for worker in venv.env_method("pop_successes", indices=self.workers):
+                for episode in worker:
+                    self.own_buffer.add(episode)
+                    added += 1
+            logger.record("own_runs/added", added)
+            logger.record("own_runs/episodes", len(self.own_buffer.episodes))
+            logger.record("own_runs/samples", len(self.own_buffer))
+        self.hazard.first = 0 if self.curriculum_done else self.curriculum.frontier
+        self.arrival.first = self.hazard.first
+        hard = self.hazard.hard()
+        arrival_hard = self.arrival.hard()  # also keeps its marks (hysteresis) up to date
+        warm_start = steps < self.warm_start_until
+        if self.interleaved is not None and (imitate or warm_start):
+            self.interleaved.step(steps, logger, warm_start)
+        if imitate:
+            if self.pace is not None:
+                self.pace.step(logger)
+            if self.sil is not None:
+                self.sil.step(logger)
+        if self.teacher is not None:  # every rollout: the other levels change the policy each time
+            self.teacher.step(logger)
+        rates = self.hazard.rates()
+        logger.record("hard_spots/count", len(hard))
+        logger.record("hard_spots/max_rate", float(rates.max()))
+        logger.record("hard_spots/hardest", int(rates.argmax()))
+        arrival_rates = self.arrival.rates()
+        logger.record("hard_spots/arrival_count", len(arrival_hard))
+        logger.record("hard_spots/arrival_max_rate", float(arrival_rates.max()))
+        logger.record("hard_spots/arrival_hardest", int(arrival_rates.argmax()))
+        logger.record("hard_spots/targeted", int(self.targeted))
+        practice = self.arrival if self.targeted else self.hazard
+        spots = format_spots(arrival_hard if self.targeted else hard)
+        if spots != self.last_spots:
+            source = "level-start runs" if self.targeted else "all episodes"
+            print(
+                f"step {steps:>10,}  {self.label()}hard spots ({source}): {spots or 'none'}",
+                flush=True,
+            )
+            self.last_spots = spots
+        starts = self.config.starts
+        if starts.hard_spot > 0 or starts.own_hard_spot > 0:
+            # Every rollout: the weights change with the failure rates. The own-state captures
+            # need the spots too (own_hard_spot alone was never fed before targeted practice).
+            venv.env_method("set_hard_spots", practice.spot_weights(), indices=self.workers)
+        self.stats.record(logger)
+        logger.record("curriculum/frontier", self.curriculum.frontier)
+        logger.record("curriculum/frontier_share", self.curriculum.frontier / self.n_waypoints)
+        logger.record("curriculum/frontier_rate", self.curriculum.rate())
+
+    def record_eval(self, summary: dict[str, Any], step: int, logger: ScopedLogger) -> None:
+        for key, value in summary.items():
+            if isinstance(value, bool):
+                value = int(value)
+            if isinstance(value, int | float) and not (
+                isinstance(value, float) and math.isnan(value)
+            ):
+                logger.record(f"eval/{key}", value)
+        self.eval_rates.append(float(summary["target_rate"]))
+        targeted = self.config.starts.targeted
+        if (
+            targeted.mode == "after_stall"
+            and not self.targeted
+            and stalled(self.eval_rates, targeted.window, targeted.patience, targeted.min_gain)
+        ):
+            self.targeted = True
+            print(f"step {step:>10,}  {self.label()}stalled: targeted practice on", flush=True)
+        frontier = self.curriculum.frontier
+        with (self.eval.folder / "eval.jsonl").open("a") as file:
+            file.write(json.dumps({"step": step, "frontier": frontier} | summary) + "\n")
+        best = summary["best_target_frames"]
+        print(
+            f"step {step:>10,}  {self.label()}eval: target {summary['target_rate']:.2f}  "
+            f"finish {summary['finish_rate']:.2f}  progress {summary['progress_mean']:.2f} "
+            f"(max {summary['progress_max']:.2f})  best 100% "
+            f"{best if best is not None else '-'}  frontier {frontier}",
+            flush=True,
+        )
+
+
+def level_trainers(config: RoutePPOConfig, saved: dict[str, Any]) -> list[LevelTrainer]:
+    """One trainer per level, with its share of the workers (eval.envs eval workers each)."""
+    per_level = config.eval.envs
+    if not config.levels:
+        workers = list(range(config.ppo.n_envs))
+        return [LevelTrainer(config, workers, list(range(per_level)), saved)]
+    trainers, first = [], 0
+    for i, task in enumerate(config.levels):
+        trainers.append(
+            LevelTrainer(
+                config.for_level(task),
+                list(range(first, first + task.envs)),
+                list(range(i * per_level, (i + 1) * per_level)),
+                saved.get("levels", {}).get(task.name, {}),
+                task.learned,
+                task.teacher,
+                task.warm_start_until,
+            )
+        )
+        first += task.envs
+    return trainers
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
@@ -418,37 +797,45 @@ def main() -> None:
     from stable_baselines3 import PPO
     from stable_baselines3.common.callbacks import BaseCallback
     from stable_baselines3.common.logger import configure
+    from stable_baselines3.common.save_util import load_from_zip_file
     from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
     from .extractor import RouteExtractor
     from .route_env import make_route_env
+    from .widen import load_widened, vector_inputs
 
     config = RoutePPOConfig.load(args.config, args.set)
     folder = start_run(config)
-    route = load_or_build(config)
-    route_file = route_path(config)
-    n_waypoints = len(route.waypoints)
-    del route  # the workers load their own copy
     torch.set_num_threads(1)
     settings = config.ppo
 
     state_file = folder / "train_state.json"
     checkpoint = None if args.fresh else latest_checkpoint(folder)
     saved = json.loads(state_file.read_text()) if checkpoint and state_file.exists() else {}
-    curriculum = Curriculum(config, n_waypoints, saved.get("frontier"))
+    trainers = level_trainers(config, saved)
+    trainer_of = {worker: trainer for trainer in trainers for worker in trainer.workers}
 
     # VecMonitor: SB3's own episode reward and length charts (rollout/ep_rew_mean).
     venv = VecMonitor(
         SubprocVecEnv(
-            [partial(make_route_env, r, config, str(route_file)) for r in range(settings.n_envs)],
+            [
+                partial(make_route_env, r, trainer_of[r].config, str(trainer_of[r].route_file))
+                for r in range(settings.n_envs)
+            ],
             start_method="spawn",
         )
     )
-    venv.env_method("set_frontier", curriculum.frontier, saved.get("curriculum_done", False))
     eval_venv = SubprocVecEnv(
         [
-            partial(make_route_env, EVAL_WORKER_BASE + i, config, str(route_file), True)
-            for i in range(config.eval.envs)
+            partial(
+                make_route_env,
+                EVAL_WORKER_BASE + worker,
+                trainer.config.without_input_delay(),
+                str(trainer.route_file),
+                True,
+            )
+            for trainer in trainers
+            for worker in trainer.eval.workers
         ],
         start_method="spawn",
     )
@@ -458,20 +845,21 @@ def main() -> None:
         csv_file.rename(csv_file.with_name(f"progress_{int(time.time())}.csv"))
     logger = configure(str(folder / "tensorboard"), ["csv", "tensorboard"])
 
-    if checkpoint is not None:
-        model = PPO.load(checkpoint, env=venv, device=settings.device)
-        print(f"resumed from {checkpoint.name}, frontier {curriculum.frontier}/{n_waypoints}")
-    else:
-        model = PPO(
+    hyperparameters: dict[str, Any] = {
+        "learning_rate": settings.learning_rate,
+        "n_steps": settings.n_steps,
+        "batch_size": settings.batch_size,
+        "n_epochs": settings.n_epochs,
+        "gamma": settings.gamma,
+        "ent_coef": settings.ent_coef,
+        "clip_range": settings.clip_range,
+    }
+
+    def new_model() -> PPO:
+        return PPO(
             "MultiInputPolicy",
             venv,
-            learning_rate=settings.learning_rate,
-            n_steps=settings.n_steps,
-            batch_size=settings.batch_size,
-            n_epochs=settings.n_epochs,
-            gamma=settings.gamma,
-            ent_coef=settings.ent_coef,
-            clip_range=settings.clip_range,
+            **hyperparameters,
             device=settings.device,
             seed=settings.seed,
             policy_kwargs={
@@ -487,36 +875,29 @@ def main() -> None:
             },
             verbose=0,
         )
-    model.set_logger(logger)
-    print(f"device {model.device}, {settings.n_envs} envs, {n_waypoints} waypoints")
-    bc = config.bc
-    hazard = HazardMap(
-        n_waypoints, bc.hazard_decay, bc.hazard_threshold, bc.hazard_min_visits, bc.hazard_lead
-    )
-    hazard_file = folder / "hard_spots.json"
-    if checkpoint is not None and hazard_file.exists():
-        hazard.load(hazard_file)
-    own_buffer = None
-    if config.own_runs.clone or config.sil.enabled:
-        screen_shape = venv.observation_space["screen"].shape  # type: ignore[index]
-        own_buffer = OwnRunBuffer(config.own_runs.buffer_samples, tuple(screen_shape))
-    # "is not None": the buffer has __len__, so an empty one is falsy (SIL never ran, 32.5-38.25 M).
-    sil = (
-        SelfImitation(model, config, own_buffer)
-        if config.sil.enabled and own_buffer is not None
-        else None
-    )
-    interleaved = None
-    if bc.enabled or bc.interleave_batches > 0:
-        data, actions, sample_waypoints = demo_data(config, route_file)
-        if checkpoint is None and bc.enabled:
-            pretrain_bc(model, config, data, actions, logger)
-        if bc.interleave_batches > 0:
-            interleaved = InterleavedBC(
-                model, config, data, actions, sample_waypoints, hazard, own_buffer
-            )
 
-    stats = EpisodeStats()
+    if checkpoint is None:
+        model = new_model()
+    else:
+        data, _, _ = load_from_zip_file(checkpoint, device="cpu")
+        assert data is not None
+        inputs = vector_inputs(venv.observation_space)
+        if vector_inputs(data["observation_space"]) < inputs:
+            model = new_model()
+            load_widened(checkpoint, model)
+            print(f"widened {checkpoint.name} to {inputs} vector inputs")
+        else:
+            # The config wins over the values saved in the checkpoint (they were ignored before).
+            model = PPO.load(checkpoint, env=venv, device=settings.device, **hyperparameters)
+        print(f"resumed from {checkpoint.name}")
+    model.set_logger(logger)
+    for trainer in trainers:
+        trainer.setup(model, venv, checkpoint is not None, logger)
+        print(
+            f"{trainer.label()}{len(trainer.workers)} envs, {trainer.n_waypoints} waypoints, "
+            f"frontier {trainer.curriculum.frontier}"
+        )
+    print(f"device {model.device}, {settings.n_envs} envs", flush=True)
 
     class RouteCallback(BaseCallback):
         def __init__(self) -> None:
@@ -525,57 +906,36 @@ def main() -> None:
             self.next_eval = (model.num_timesteps // interval + 1) * interval
             self.started = time.time()
             self.start_steps = model.num_timesteps
-            self.last_spots = ""
+            self.rollouts = 0
+            # A level with a teacher is learned and protected: the cloning turns go to the others.
+            self.imitating = [t for t in trainers if t.teacher_settings is None] or trainers
 
         def _on_step(self) -> bool:
-            for done, info in zip(self.locals["dones"], self.locals["infos"], strict=True):
+            finished = zip(self.locals["dones"], self.locals["infos"], strict=True)
+            for worker, (done, info) in enumerate(finished):
                 if done and "route" in info:
-                    summary = info["route"]
-                    stats.rows.append(summary)
-                    hazard.add(summary)
-                    if curriculum.add(summary):
-                        self.training_env.env_method("set_frontier", curriculum.frontier, False)
-                        print(f"step {self.num_timesteps:>10,}  frontier -> {curriculum.frontier}")
-            if curriculum.done and not saved.get("curriculum_done"):
-                saved["curriculum_done"] = True
-                self.training_env.env_method("set_frontier", 0, True)
-                print(f"step {self.num_timesteps:>10,}  curriculum complete")
+                    trainer_of[worker].add_episode(
+                        info["route"], self.num_timesteps, self.training_env
+                    )
+            for trainer in trainers:
+                trainer.check_curriculum(self.num_timesteps, self.training_env)
             if self.num_timesteps >= self.next_eval:
                 self._checkpoint_and_eval()
                 self.next_eval += config.eval.interval
             return True
 
         def _on_rollout_end(self) -> None:
-            # Runs before the PPO update of this rollout (OnPolicyAlgorithm.learn).
-            if own_buffer is not None:
-                added = 0
-                for worker in self.training_env.env_method("pop_successes"):
-                    for episode in worker:
-                        own_buffer.add(episode)
-                        added += 1
-                self.logger.record("own_runs/added", added)
-                self.logger.record("own_runs/episodes", len(own_buffer.episodes))
-                self.logger.record("own_runs/samples", len(own_buffer))
-            if interleaved is not None:
-                interleaved.step(self.num_timesteps, self.logger)
-            if sil is not None:
-                sil.step(self.logger)
-            hard = hazard.hard()
-            rates = hazard.rates()
-            self.logger.record("hard_spots/count", len(hard))
-            self.logger.record("hard_spots/max_rate", float(rates.max()))
-            self.logger.record("hard_spots/hardest", int(rates.argmax()))
-            spots = format_spots(hard)
-            if spots != self.last_spots:
-                print(f"step {self.num_timesteps:>10,}  hard spots: {spots or 'none'}")
-                self.last_spots = spots
-            if config.starts.hard_spot > 0:
-                # Every rollout: the weights change with the failure rates.
-                self.training_env.env_method("set_hard_spots", hazard.spot_weights())
-            stats.record(self.logger)
-            self.logger.record("curriculum/frontier", curriculum.frontier)
-            self.logger.record("curriculum/frontier_share", curriculum.frontier / n_waypoints)
-            self.logger.record("curriculum/frontier_rate", curriculum.rate())
+            # Runs before the PPO update of this rollout (OnPolicyAlgorithm.learn). The levels take
+            # turns with the cloning updates: their number per PPO update stays as it was tuned.
+            turn = self.imitating[self.rollouts % len(self.imitating)]
+            for trainer in trainers:
+                trainer.rollout_end(
+                    self.num_timesteps,
+                    self.training_env,
+                    ScopedLogger(self.logger, trainer.name),
+                    imitate=trainer is turn,
+                )
+            self.rollouts += 1
             elapsed = max(time.time() - self.started, 1e-6)
             self.logger.record(
                 "time/steps_per_second", (self.num_timesteps - self.start_steps) / elapsed
@@ -584,38 +944,17 @@ def main() -> None:
         def _checkpoint_and_eval(self) -> None:
             step = self.num_timesteps
             model.save(folder / "checkpoints" / f"ckpt_{step:09d}.zip")
-            hazard.save(hazard_file)
-            state_file.write_text(
-                json.dumps(
-                    {
-                        "steps": step,
-                        "frontier": curriculum.frontier,
-                        "curriculum_done": bool(saved.get("curriculum_done")),
-                    }
-                )
-            )
+            for trainer in trainers:
+                trainer.hazard.save(trainer.hazard_file)
+                trainer.arrival.save(trainer.arrival_file)
+            states = {str(trainer.name): trainer.state() for trainer in trainers}
+            levels = {"levels": states} if config.levels else trainers[0].state()
+            state_file.write_text(json.dumps({"steps": step} | levels))
             began = time.time()
-            summary = evaluate(model, eval_venv, config, folder, step)
-            for key, value in summary.items():
-                if isinstance(value, bool):
-                    value = int(value)
-                if isinstance(value, int | float) and not (
-                    isinstance(value, float) and math.isnan(value)
-                ):
-                    self.logger.record(f"eval/{key}", value)
-            with (folder / "eval.jsonl").open("a") as file:
-                file.write(
-                    json.dumps({"step": step, "frontier": curriculum.frontier} | summary) + "\n"
-                )
-            best = summary["best_target_frames"]
-            print(
-                f"step {step:>10,}  eval: target {summary['target_rate']:.2f}  "
-                f"finish {summary['finish_rate']:.2f}  progress {summary['progress_mean']:.2f} "
-                f"(max {summary['progress_max']:.2f})  best 100% "
-                f"{best if best is not None else '-'}  frontier {curriculum.frontier}  "
-                f"({time.time() - began:.0f} s)",
-                flush=True,
-            )
+            summaries = evaluate(model, eval_venv, config, [t.eval for t in trainers], step)
+            for trainer, summary in zip(trainers, summaries, strict=True):
+                trainer.record_eval(summary, step, ScopedLogger(self.logger, trainer.name))
+            print(f"step {step:>10,}  evals took {time.time() - began:.0f} s", flush=True)
 
     remaining = settings.total_steps - model.num_timesteps
     if remaining > 0:

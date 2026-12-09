@@ -20,6 +20,7 @@ dkl-watch = "dkl_core.tools.watch:main"
 dkl-scan = "dkl_core.tools.scan:main"
 dkl-diff = "dkl_core.tools.diff:main"
 dkl-info = "dkl_core.tools.info:main"
+dkl-record = "dkl_core.tools.record:main"
 # Phase 2
 dkl-render = "dkl_core.capture.render:main"
 dkl-play = "dkl_core.capture.play:main"

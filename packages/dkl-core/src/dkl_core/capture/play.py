@@ -1,7 +1,8 @@
 """Mode H: play in a window and capture the background (spec Phase 2, Section 10.1).
 
 Usage: uv run dkl-play [--state jj_start_dk]
-Open the noVNC desktop (port 6080) to see the game. Keys: arrows, A = x, B = z.
+Open the noVNC desktop (port 6080) to see the game. Keys (PyBoy): arrows, A = a, B = s, start =
+Enter. Do not press z or x: they save and load a state. To record a run, use dkl-record.
 """
 
 from __future__ import annotations

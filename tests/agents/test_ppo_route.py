@@ -109,6 +109,68 @@ def test_hazard_map_finds_the_hard_spot():
     # Samples 0 to 3 waypoints before the spot (17 to 20) are cloned, the others are not.
     assert (weights[[2, 3, 4]] > 0).all() and weights[[0, 1, 5, 6]].sum() == 0
     assert hazard.rates()[35] == 0  # too few visits to judge
+    # Behind the curriculum frontier the spot gets no cloning and no practice starts.
+    assert [w for w, _ in hazard.spot_weights()] == [20]
+    hazard.first = 21
+    assert hazard.spot_weights() == [] and hazard.sample_weights(np.array([18, 20])).sum() == 0
+
+
+def test_multi_level_config_gives_each_level_its_own_route_file():
+    from pydantic import ValidationError
+
+    from dkl_agents.ppo.route import route_path
+
+    path = CONFIG.with_name("multi.yaml")
+    cfg = RoutePPOConfig.load(path)
+    single = [cfg.for_level(task) for task in cfg.levels]
+    assert [c.level_name for c in single] == ["jj", "ff", "l3"]
+    assert [c.level.main_map for c in single] == [0x01, 0x00, 0x09]
+    assert len({route_path(c) for c in single}) == 3
+    # Level 1 is fast already; levels 2 and 3 are first learned without the speed rewards.
+    assert [c.reward.momentum > 0 for c in single] == [True, False, False]
+    assert [c.pace.enabled for c in single] == [True, False, False]
+    assert [c.starts.level_start for c in single] == [0.2, 1.0, 1.0]
+    assert not any(c.levels for c in single)
+    assert cfg.levels[0].learned and cfg.levels[0].teacher is not None  # level 1 is protected
+    assert route_path(config()).name == "route.pkl"  # single-level runs keep their file
+    with pytest.raises(ValidationError, match="add up"):
+        RoutePPOConfig.load(path, ["ppo.n_envs=13"])
+
+
+def test_scoped_logger_groups_the_charts_of_a_level():
+    from dkl_agents.ppo.route_train import ScopedLogger
+
+    class Sink(dict):
+        record = dict.__setitem__
+
+    sink = Sink()
+    ScopedLogger(sink, "ff").record("eval/target_rate", 0.5)
+    ScopedLogger(sink, None).record("eval/target_rate", 0.9)
+    assert sink == {"ff/eval/target_rate": 0.5, "eval/target_rate": 0.9}
+
+
+def test_pace_map_finds_slow_waypoints_and_fast_passes():
+    from dkl_agents.ppo.pace import PaceMap, arrival_frames
+
+    # Waypoints skipped by a shortcut count from the next one reached; the start is unknown.
+    arrival = arrival_frames(np.array([1, 1, 2, 4]), count=6, frame_skip=4)
+    assert np.isnan(arrival[:2]).all() and arrival[2:].tolist() == [8, 12, 12, 16, 16]
+
+    def episode(steps_at_10: int) -> np.ndarray:
+        steps = np.ones(20, int)
+        steps[10] = steps_at_10  # env steps spent at waypoint 10
+        return np.concatenate([[-1], np.repeat(np.arange(20), steps)])
+
+    reference = np.arange(21) * 4  # the route takes one step per waypoint
+    pace = PaceMap(reference, 4, window=4, min_excess=8, quantile=0.25, min_passes=4)
+    episodes = [episode(n) for n in (2, 11, 11, 11, 11, 11, 11, 11)]
+    pace.update(episodes)
+    assert pace.slow().tolist() == [9, 10, 11, 12]  # windows [w - 2, w + 2) over waypoint 10
+    assert pace.demo_weights(np.array([-1, 5, 10])).tolist() == [0.0, 0.0, 40.0]
+    weights = pace.own_weights(episodes)
+    assert len(weights) == sum(map(len, episodes))
+    assert weights[: len(episodes[0])].max() == 36.0  # 9 steps faster than the median
+    assert weights[len(episodes[0]) :].sum() == 0  # the slow passes are not cloned
 
 
 def test_route_env_replays_reference(rom):
@@ -118,7 +180,7 @@ def test_route_env_replays_reference(rom):
         pytest.skip(f"no archive for {cfg.route.archive_run}")
     from dkl_agents.ppo.imitation import demo_dataset
     from dkl_agents.ppo.route import build_route
-    from dkl_agents.ppo.route_env import VECTOR_SIZE, RouteEnv, RouteReward
+    from dkl_agents.ppo.route_env import BUTTON_INPUTS, VECTOR_SIZE, RouteEnv, RouteReward
 
     route = build_route(
         cfg.model_copy(update={"route": cfg.route.model_copy(update={"max_archive_starts": 50})}),
@@ -162,6 +224,80 @@ def test_route_env_replays_reference(rom):
         reward.settings = cfg.reward.model_copy(update={"path_shaping": 1.0})
         env.reset(seed=7)
         assert -1.0 < reward.potential(env.state) <= 0.0  # within 32 px of the path
+        # Along the route (frames measured): a jump loses momentum, a run off a ledge keeps it, and
+        # a bounce off an enemy gives full momentum in the air.
+        env.reset(options={"level_start": True, "start_delay": 0})
+        momentum = [0.0]
+        for action, hold in route.genes:
+            for phase in range(hold):
+                if not env.done:
+                    env.step_segments([(action, 1, phase)])
+                    momentum.append(env.tracker.momentum())
+        assert max(momentum[100:125]) < 0.5  # jump at frame 95
+        assert min(momentum[294:308]) == 1.0  # ledge at frame 292
+        assert max(momentum[2750:2765]) < 0.5 and min(momentum[2776:2815]) == 1.0  # Kritter at 2771
+        # Momentum: grows through a held roll to 1 at running speed, and a hop loses part of it.
+        env.reset(options={"level_start": True, "start_delay": 0})
+        held = []
+        for _ in range(11):
+            env.step(2)  # right + B
+            held.append(env.tracker.momentum())
+        assert held == sorted(held) and held[-1] == 1.0
+        for _ in range(3):
+            env.step(3)  # right + A
+        assert env.tracker.momentum() < 0.5
+        # A stall is cut off (PPO counts the value of going on), or a failure with reward.stall.
+        for stall, expected in ((None, (False, True)), (-10.0, (True, False))):
+            strict = RouteEnv(
+                cfg.model_copy(update={"reward": cfg.reward.model_copy(update={"stall": stall})}),
+                route,
+                worker_id=1,
+            )
+            strict.reset(options={"level_start": True, "start_delay": 0})
+            total, ended, cut = 0.0, False, False
+            while not (ended or cut):
+                _, total, ended, cut, _ = strict.step(0)  # stands still
+            assert strict.tracker.stop == "S06" and (ended, cut) == expected
+            assert (total < -9) == (stall is not None)
+            strict.close()
+        # Button inputs: the held buttons come after the other values.
+        seen = RouteEnv(
+            cfg.model_copy(update={"env": cfg.env.model_copy(update={"button_inputs": True})}),
+            route,
+            worker_id=2,
+        )
+        observation, _ = seen.reset(options={"level_start": True, "start_delay": 0})
+        assert observation["vector"].shape == (VECTOR_SIZE + BUTTON_INPUTS,)
+        assert observation["vector"][VECTOR_SIZE:].tolist() == [0, 0, 0, 0, 0]
+        for step in (1, 2):
+            observation, *_ = seen.step(4)  # right + B + A
+            buttons = observation["vector"][VECTOR_SIZE:]
+            assert buttons[:3].tolist() == [1, step / 8, 1]
+        observation, *_ = seen.step(2)  # right + B: A is released
+        assert observation["vector"][VECTOR_SIZE : VECTOR_SIZE + 3].tolist() == [0, 0, 1]
+        seen.close()
+        # Late inputs: seeded, every step still takes frame_skip frames, off by default.
+        delayed = cfg.model_copy(
+            update={"env": cfg.env.model_copy(update={"input_delay_probability": 1.0})}
+        )
+        assert delayed.without_input_delay().env.input_delay_probability == 0
+
+        def play(seed: int, with_delay: bool) -> tuple[list[float], int]:
+            env.route_config = delayed if with_delay else cfg
+            env.reset(seed=seed, options={"level_start": True, "start_delay": 0})
+            xs = []
+            for action in [2, 2, 1, 2, 5, 2, 0, 2]:
+                env.step(action)
+                xs.append(env.state.x)
+            return xs, env.frame
+
+        assert play(3, True) == play(3, True)
+        assert play(3, True)[0] != play(4, True)[0]
+        assert play(3, False)[0] == play(4, False)[0] != play(3, True)[0]
+        assert play(3, True)[1] == play(3, False)[1] == 8 * cfg.env.frame_skip
+        env.route_config = cfg.model_copy(
+            update={"starts": cfg.starts.model_copy(update={"hard_spot": 1.0})}
+        )
         # Own-state starts: a state captured on the way to a hard spot is used as a start.
         hard = env.route_config  # hard-spot starts at 100%, from the step above
         env.route_config = hard.model_copy(
@@ -181,3 +317,39 @@ def test_route_env_replays_reference(rom):
         env.step(0)
     finally:
         env.close()
+
+
+def test_stall_needs_a_long_wait_without_a_new_best():
+    from dkl_agents.ppo.hard_spots import stalled
+
+    rising = [i / 40 for i in range(30)]
+    assert not stalled(rising, window=4, patience=8, min_gain=0.02)
+    flat = rising[:10] + [0.25] * 20
+    assert stalled(flat, window=4, patience=8, min_gain=0.02)
+    assert not stalled(flat[:14], window=4, patience=8, min_gain=0.02)  # too short to judge
+    lucky = flat[:-1] + [0.9]  # one lucky test lifts the rolling mean by more than min_gain
+    assert not stalled(lucky, window=4, patience=8, min_gain=0.02)
+
+
+def test_targeted_practice_per_level():
+    from pathlib import Path
+
+    from dkl_agents.ppo.route_config import RoutePPOConfig
+
+    data = RoutePPOConfig.load(Path("configs/ppo/multi.yaml")).model_dump()
+    data["starts"]["targeted"]["mode"] = "after_stall"
+    data["levels"][1]["targeted"] = "on"
+    config = RoutePPOConfig.model_validate(data)
+    modes = [config.for_level(task).starts.targeted.mode for task in config.levels]
+    assert modes == ["off", "on", "after_stall"]  # level 1 is learned: never targeted
+
+
+def test_hazard_span_counts_losses_soon_after_a_waypoint():
+    from dkl_agents.ppo.hard_spots import HazardMap
+
+    hazard = HazardMap(waypoints=50, decay=1.0, threshold=0.2, min_visits=10, lead=3, span=4)
+    for i in range(100):  # 15% lost at 21 and at 23: no waypoint alone passes 0.2
+        end = 21 if i < 15 else 23 if i < 30 else 49
+        hazard.add({"start_waypoint": -1, "waypoint": end, "stop": "S03" if end < 49 else "S05"})
+    assert hazard.rates()[20] == 0.3 and hazard.rates()[23] == 15 / 85
+    assert hazard.hard().tolist() == [20, 21]

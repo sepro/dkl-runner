@@ -1,0 +1,82 @@
+# Level 2 (Freezing Fun, map 0x00) with the settings of jj_speed.yaml: how far does the level 1 policy
+# get on a level it never saw? Copy a level 1 checkpoint to data/runs/ppo_transfer_ff/checkpoints/, then
+# uv run dkl-ppo-race configs/ppo/ff_transfer.yaml --runs 100
+# The policy gets the waypoints of the Go-Explore route as input, as on level 1.
+experiment_id: ppo_transfer_ff
+
+level:
+  save_state: ff_start_dk_partner
+  main_map: 0x00
+  bonus_maps: {0x21: 0}
+  fall_fails_room: true
+  room_fall_ends_run: true
+
+route:
+  archive_run: goexplore_ff_001  # fastest finish with the room and KONG (3940 frames)
+  max_archive_starts: 4000
+
+target: {all_rooms: true, all_letters: true}
+
+env:
+  frame_skip: 4                  # speed stage later: 2
+  stack: 4
+  no_progress_frames: 300
+  max_steps: 3000                # reference: about 735 steps from the level start
+  start_delay_max: 30
+  mid_start_delay_max: 8          # no-op frames before route/archive starts (no exact demo copies)
+  lookahead: 20
+  input_delay_probability: 0.03   # S5: button changes 1 to 3 frames late (training only); about 9 of 290 per run
+  input_delay_max: 3
+
+reward:
+  waypoint: 1.0
+  bonus_room: 20.0
+  letter: 5.0
+  finish: 50.0
+  finish_time_scale: 0.01        # not 0.05 with base 10000: that adds 268 points to every finish (S1)
+  damage: -10.0
+  step: -0.01
+  momentum: 3.0                  # S3: gain by building up to a run, lose it by breaking the run
+  momentum_waypoint: 0.5         # S4: up to +0.5 per new waypoint at running speed (runs, enemy bounces)
+  path_shaping: 2.0              # potential: minus distance to the reference path, in hard-spot run-ups
+  path_back: 24                  # 12 left the run-up from 86 without guidance (STRATEGY 5.0.1 step 11)
+
+starts: {level_start: 0.2, curriculum: 0.5, archive: 0.3, hard_spot: 0.05, hard_spot_back: 5,
+         own_hard_spot: 0.25, own_back: 24, own_buffer: 32, own_capture_probability: 0.3}   # hard_spot: demo states before measured hard spots; own_hard_spot: the policy's own states there
+curriculum: {span: 12, step: 6, threshold: 0.3, window: 40, success_waypoints: 36, review_share: 0.3}
+bc:
+  enabled: true                  # warm start before PPO (fresh runs only)
+  epochs: 40
+  batch_size: 64
+  learning_rate: 0.0003
+  # Cloning during PPO only near hard spots: waypoints where training episodes fail often.
+  interleave_mode: hard_spots    # "all" memorised the demo (STRATEGY.md 5.0)
+  interleave_batches: 4
+  interleave_weight: 1.0
+  interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY 5.0.1)
+  hazard_threshold: 0.2           # 0.3 left waypoint 35 (0.27, half of level-start runs lost there) out (STRATEGY 5.0.1 step 14)
+  hazard_min_visits: 30
+  hazard_decay: 0.9995
+  hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY 5.0.1)
+# The agent's own 100% finishes (recorded by the workers): extra cloning data, and SIL.
+# Step A (30.75 M): clone from them too (26.6% -> 42.6% rolling 100% rate). Step B (32.5 M): SIL on top.
+own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000}
+sil: {enabled: true, batches: 4, batch_size: 128, weight: 0.1, value_weight: 0.01}
+# S2b: clone the fastest of the agent's own passes (S8: the fastest 10%, was 25%; S10: weight 1.0, was 0.3). No route samples (own_share 1.0): with
+# half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).
+pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, window: 8,
+       min_excess: 8, quantile: 0.1, min_passes: 20}
+eval: {interval: 250000, stochastic: 32, deterministic: 1, envs: 2}   # 8 workers + 14 training: 13.8 GB of the 15 GB VM (OOM kill at 32.6 M)
+
+ppo:
+  n_envs: 14
+  total_steps: 80000000
+  learning_rate: 0.0001         # S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
+  n_steps: 128
+  batch_size: 256
+  n_epochs: 4
+  gamma: 0.995                   # 200-step horizon: the finish is 735 steps from the start
+  ent_coef: 0.01
+  clip_range: 0.1
+  device: auto
+  seed: 0

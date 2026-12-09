@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from functools import partial
 from pathlib import Path
 
@@ -25,7 +26,7 @@ import polars as pl
 
 from dkl_core import paths
 
-from .route import route_path
+from .route import load_or_build, route_path
 from .route_config import RoutePPOConfig
 from .route_train import EVAL_WORKER_BASE, latest_checkpoint
 
@@ -41,6 +42,9 @@ def main() -> None:
     parser.add_argument("--record-every", type=int, default=2, help="frames between replay rows")
     parser.add_argument("--out", help="experiment id of the race (default: <id>_race_<steps>M)")
     parser.add_argument("--set", action="append", default=[])
+    parser.add_argument(
+        "--input-delay", action="store_true", help="keep the config's random late inputs"
+    )
     args = parser.parse_args()
 
     import torch
@@ -50,6 +54,8 @@ def main() -> None:
     from .route_env import make_route_env
 
     config = RoutePPOConfig.load(args.config, args.set)
+    if not args.input_delay:
+        config = config.without_input_delay()
     folder = paths.run_dir(config.experiment_id)
     checkpoint = (
         folder / "checkpoints" / args.checkpoint if args.checkpoint else latest_checkpoint(folder)
@@ -62,7 +68,12 @@ def main() -> None:
     if (out / "replays").exists() and any((out / "replays").glob("*.parquet")):
         raise SystemExit(f"{out} already has replays; pick another --out")
     out.mkdir(parents=True, exist_ok=True)
+    # The movie tool needs the main map and the bonus-room panels of other levels than level 1.
+    level_file = paths.run_dir(config.route.archive_run) / "level.json"
+    if level_file.exists():
+        shutil.copy(level_file, out / "level.json")
     torch.set_num_threads(1)
+    load_or_build(config)  # a run folder with only a checkpoint (transfer test) has no route yet
 
     route_file = str(route_path(config))
     envs = min(args.envs, args.runs)
@@ -74,6 +85,7 @@ def main() -> None:
         start_method="spawn",
     )
     model = PPO.load(checkpoint, device=config.ppo.device)
+    torch.manual_seed(steps)  # the policy samples its actions: the same checkpoint, the same race
     print(f"race: {args.runs} runs of {checkpoint.name} on {envs} workers -> {out}")
 
     seeds = np.random.SeedSequence([config.ppo.seed, steps, 7]).generate_state(args.runs).tolist()
@@ -120,12 +132,16 @@ def main() -> None:
     (out / "actions").mkdir(exist_ok=True)
     pl.DataFrame(rows).write_parquet(out / "actions" / "gen_0000.parquet")
     target = [r for r in rows if r["target"]]
+    complete = [r for r in results.values() if r["target"]]
     summary = {
         "checkpoint": checkpoint.name,
         "runs": len(rows),
         "finished": sum(r["stop"] == "S05" for r in rows),
         "target": len(target),
         "best_target_frames": min((r["frames"] for r in target), default=None),
+        "mean_target_frames": float(np.mean([r["frames"] for r in target])) if target else None,
+        "run_share": float(np.mean([r["run_share"] for r in complete])) if complete else None,
+        "jump_share": float(np.mean([r["jump_share"] for r in complete])) if complete else None,
         "mean_progress": float(np.mean([r["progress"] for r in rows])),
     }
     (out / "race.json").write_text(json.dumps(summary, indent=1))
