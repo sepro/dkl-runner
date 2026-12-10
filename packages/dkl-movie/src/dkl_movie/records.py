@@ -12,7 +12,7 @@ experiments branch off from older checkpoints and reuse step numbers.
 Writes data/runs/<out>/ (default ppo_records):
   records.json                  one entry per record: experiment, steps, frames, seconds, time
   replays/, actions/            the record runs as one race (movie tool)
-Movie: data/movies/<out>/record_race.mp4
+Movie: data/movies/YYYYMMDD_<out>/YYYYMMDD_record_race.mp4
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import polars as pl
 
 from dkl_movie.config import DataConfig, MovieConfig
 from dkl_movie.data import data_root, load_runs
+from dkl_movie.naming import dated
 from dkl_movie.presets_goexplore import data
 from dkl_movie.render import MovieRenderer
 
@@ -181,7 +182,7 @@ def main() -> None:
               f"{r.steps / 1e6:6.2f} M  {r.experiment}")  # fmt: skip
     print(folder / "records.json")
     if args.movie:
-        print(race_movie(args.out, root / "movies" / args.out / "record_race.mp4",
+        print(race_movie(args.out, root / "movies" / dated(args.out) / dated("record_race.mp4"),
                          seconds=args.max_seconds))  # fmt: skip
 
 

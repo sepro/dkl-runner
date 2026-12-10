@@ -798,10 +798,11 @@ def main() -> None:
     from stable_baselines3.common.callbacks import BaseCallback
     from stable_baselines3.common.logger import configure
     from stable_baselines3.common.save_util import load_from_zip_file
-    from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
+    from stable_baselines3.common.vec_env import VecMonitor
 
     from .extractor import RouteExtractor
     from .route_env import make_route_env
+    from .vec_env import LightSubprocVecEnv
     from .widen import load_widened, vector_inputs
 
     config = RoutePPOConfig.load(args.config, args.set)
@@ -817,7 +818,7 @@ def main() -> None:
 
     # VecMonitor: SB3's own episode reward and length charts (rollout/ep_rew_mean).
     venv = VecMonitor(
-        SubprocVecEnv(
+        LightSubprocVecEnv(
             [
                 partial(make_route_env, r, trainer_of[r].config, str(trainer_of[r].route_file))
                 for r in range(settings.n_envs)
@@ -825,7 +826,7 @@ def main() -> None:
             start_method="spawn",
         )
     )
-    eval_venv = SubprocVecEnv(
+    eval_venv = LightSubprocVecEnv(
         [
             partial(
                 make_route_env,
@@ -853,6 +854,7 @@ def main() -> None:
         "gamma": settings.gamma,
         "ent_coef": settings.ent_coef,
         "clip_range": settings.clip_range,
+        "target_kl": settings.target_kl,
     }
 
     def new_model() -> PPO:
@@ -909,6 +911,8 @@ def main() -> None:
             self.rollouts = 0
             # A level with a teacher is learned and protected: the cloning turns go to the others.
             self.imitating = [t for t in trainers if t.teacher_settings is None] or trainers
+            self.updates_seen = model._n_updates  # epochs done: fewer than n_epochs = a brake
+            self.brakes = 0
 
         def _on_step(self) -> bool:
             finished = zip(self.locals["dones"], self.locals["infos"], strict=True)
@@ -935,11 +939,29 @@ def main() -> None:
                     ScopedLogger(self.logger, trainer.name),
                     imitate=trainer is turn,
                 )
+            self._count_brake()
             self.rollouts += 1
             elapsed = max(time.time() - self.started, 1e-6)
             self.logger.record(
                 "time/steps_per_second", (self.num_timesteps - self.start_steps) / elapsed
             )
+
+        def _count_brake(self) -> None:
+            """Whether the KL brake (ppo.target_kl) cut the previous update round short."""
+            epochs = model._n_updates - self.updates_seen
+            self.updates_seen = model._n_updates
+            if self.rollouts == 0 or settings.target_kl is None:
+                return
+            braked = epochs < settings.n_epochs
+            self.brakes += braked
+            self.logger.record("train/kl_brake", float(braked))
+            self.logger.record("train/kl_brakes", self.brakes)
+            if braked:
+                print(
+                    f"step {self.num_timesteps:,}  kl brake: {epochs} of {settings.n_epochs} "
+                    f"epochs ({self.brakes} of {self.rollouts} rounds)",
+                    flush=True,
+                )
 
         def _checkpoint_and_eval(self) -> None:
             step = self.num_timesteps

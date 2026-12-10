@@ -1,17 +1,19 @@
 """Buffer of the agent's own 100% finishes (cloning data and self-imitation learning).
 
-The workers send whole episodes (RouteEnv.pop_successes) with zlib-compressed screens. The
-buffer keeps the newest `max_samples` steps (oldest episodes dropped first) and decompresses
-only the samples of a batch.
+The workers send whole episodes (RouteEnv.pop_successes) with packed screens (screen_pack). The
+buffer keeps the newest `max_samples` steps (oldest episodes dropped first) and unpacks only the
+samples of a batch. zlib screens took 15% of the trainer process on ppo_multi_002 (about 0.24 ms
+per screen, about 2000 screens per rollout for the teacher, SIL and pace cloning).
 """
 
 from __future__ import annotations
 
-import zlib
 from collections import deque
 from typing import Any
 
 import numpy as np
+
+from .screen_pack import unpack_screens
 
 
 class OwnRunBuffer:
@@ -53,14 +55,15 @@ class OwnRunBuffer:
         """(observations, actions, returns) of the given sample rows."""
         episode_of, step_of = self.index()
         episodes = list(self.episodes)
-        screens, vectors, actions, returns = [], [], [], []
+        packed, vectors, actions, returns = [], [], [], []
         for row in rows:
             episode = episodes[episode_of[row]]
             step = step_of[row]
-            raw = zlib.decompress(episode["screens"][step])
-            screens.append(np.frombuffer(raw, np.uint8).reshape(self.screen_shape))
+            packed.append(episode["screens"][step])
             vectors.append(episode["vectors"][step])
             actions.append(episode["actions"][step])
             returns.append(episode["returns"][step])
-        observations = {"screen": np.stack(screens), "vector": np.stack(vectors)}
+        screens = unpack_screens(packed, self.screen_shape)
+        vector = np.stack(vectors) if vectors else np.zeros((0,), np.float32)
+        observations = {"screen": screens, "vector": vector}
         return observations, np.asarray(actions, np.int64), np.asarray(returns, np.float32)

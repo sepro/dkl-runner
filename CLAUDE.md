@@ -37,7 +37,7 @@ uv run dkl-train-ga configs/ga/jungle_jaunt.yaml      # resumes from population.
 uv run dkl-ga-report ga_jj_001                         # charts -> data/runs/ga_jj_001/report.png
 uv run dkl-train-goexplore configs/goexplore/jungle_jaunt.yaml   # resumes from archive.pkl
 uv run dkl-goexplore-report goexplore_jj_001           # charts -> data/runs/goexplore_jj_001/report.png
-uv run dkl-goexplore-video goexplore_jj_001            # best route per bonus mask -> data/movies/
+uv run dkl-goexplore-video goexplore_jj_001            # best route per bonus mask -> data/movies/YYYYMMDD_<id>/
 uv run dkl-goexplore-replays                           # replays for the movie tool (best routes + 128 archive paths)
 uv run dkl-goexplore-movies goexplore_jj_001           # movies with the bonus rooms as panels
 uv run dkl-record-route configs/goexplore/level4_rooms.yaml --room 0x23 --speed 0.5  # emulator video of a route, with keys and objects
@@ -54,6 +54,8 @@ uv run dkl-ppo-race configs/ppo/ff_transfer.yaml --runs 100   # level 1 policy o
 uv run tensorboard --logdir data/runs --port 6006 --bind_all   # live training charts (port 6006 is forwarded)
 uv run dkl-ppo-race configs/ppo/jj_route.yaml --runs 256   # 256 runs of the latest checkpoint -> <id>_race_<N>M
 uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M       # race movie: colour = finish time, follows the fastest 100% run
+uv run dkl-ppo-race configs/ppo/multi.yaml --level ff --runs 100   # one level of the multi-level run
+uv run dkl-ppo-race-scene ppo_multi_002_ff_race_149M      # replay the fastest run: its enemies and objects appear in the race movie
 uv run dkl-ppo-records --movie                         # speed records over the training -> record list and race movie with standings
 uv run pytest            # tests; ROM tests skip when data/rom/dkl.gb is missing
 uv run ruff check --fix && uv run ruff format
@@ -69,6 +71,7 @@ Add new commands as `[project.scripts]` in the package that owns them, then run 
 - **Never commit the ROM, save states or anything under `data/`.** A pre-commit hook refuses `.gb`, `.gbc`, `.state` and `.sav` files.
 - **No hard-coded RAM addresses.** All reads go through `dkl_core.memory.MemoryMap` and `memory_map.yaml` (spec rule A02). When an address is verified, set `status: verified` and fill in `verified_by` with the test or procedure.
 - **No hard-coded data paths.** Use `dkl_core.paths`.
+- **Movie names start with the date:** `data/movies/YYYYMMDD_<name>/YYYYMMDD_<file>.mp4` (`dkl_movie.naming.dated`, `dkl_core.paths.dated`). Compressed copies keep the prefix.
 - **Package boundaries:** `dkl-core` must not import `dkl-agents` or `dkl-movie`. `dkl-movie` must not need PyBoy or torch.
 - **Determinism matters:** the same save state plus the same inputs must give the same result. Do not add randomness without a seed.
 - Training never runs inside a notebook. Notebooks (marimo, `.py` files) are for analysis and live views.

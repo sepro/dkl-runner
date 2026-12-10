@@ -7,6 +7,7 @@ so moving the data folder later is a single environment variable change.
 from __future__ import annotations
 
 import os
+from datetime import date
 from pathlib import Path
 
 
@@ -47,3 +48,8 @@ def recordings_dir() -> Path:
 
 def movies_dir() -> Path:
     return data_dir() / "movies"
+
+
+def dated(name: str, day: date | None = None) -> str:
+    """`name` with the prefix YYYYMMDD_ (today by default), for movie folders and files."""
+    return f"{(day or date.today()):%Y%m%d}_{name}"

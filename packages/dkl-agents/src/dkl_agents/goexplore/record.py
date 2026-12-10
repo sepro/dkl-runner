@@ -20,7 +20,7 @@ Each video frame shows the Game Boy screen (scaled) with:
 - a header: time, map, position, player state, buttons held, KONG letters, completed rooms,
 - a box and a label on every object in the object table (enemies, items, letters, barrels).
 
-Writes data/movies/<experiment_id>/records/<name>.mp4 (or --out).
+Writes data/movies/YYYYMMDD_<experiment_id>/records/YYYYMMDD_<name>.mp4 (or --out).
 """
 
 from __future__ import annotations
@@ -216,7 +216,8 @@ def main() -> None:
     config = with_archive_maps(GoExploreConfig.load(args.config))
     genes, name, focus = pick_route(config, args)
     start = max(0, focus - round(args.before * 60)) if focus else 0
-    out = args.out or paths.movies_dir() / config.experiment_id / "records" / f"{name}.mp4"
+    folder = paths.movies_dir() / paths.dated(config.experiment_id) / "records"
+    out = args.out or folder / paths.dated(f"{name}.mp4")
     print(record(config, genes, out, start, args.after, args.scale, args.speed))
 
 

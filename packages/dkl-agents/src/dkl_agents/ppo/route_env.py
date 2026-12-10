@@ -51,6 +51,7 @@ from ..goexplore.runner import (
 )
 from .route import CLIMBING_ROPE, Route
 from .route_config import RewardSettings, RouteEnvSettings, RoutePPOConfig
+from .screen_pack import pack_screen
 
 SWIMMING, ROLLING, ON_GROUND = 0x22, 0x27, 0x28  # player_state value (memory_map.yaml, V06)
 LCDC, WY = 0xFF40, 0xFF4A  # hardware registers: LCD control, window (HUD) top line
@@ -631,7 +632,7 @@ class RouteEnv(DKLEnv):
             return
         self._episode.append(
             (
-                zlib.compress(observation["screen"].tobytes(), 1),
+                pack_screen(observation["screen"]),
                 observation["vector"].copy(),
                 action,
                 waypoint,

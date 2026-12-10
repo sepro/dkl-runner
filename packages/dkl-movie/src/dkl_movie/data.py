@@ -325,3 +325,64 @@ def _filter(runs: list[Run], selection: SelectionConfig) -> list[Run]:
     if len(runs) > 1000:
         print(f"warning: {len(runs)} runs selected (more than 1000)")
     return runs
+
+
+@dataclass
+class SceneObjects:
+    """The objects around one run (enemies, barrels, platforms), from dkl-ppo-race-scene.
+
+    The race records only the Kongs; one run is played again to record the objects, so the
+    movie can show them around the run the camera follows.
+    """
+
+    run_key: int  # the run the objects belong to (they follow its timeline)
+    frames: np.ndarray  # sorted unique recorded frames
+    starts: np.ndarray  # row range of each frame in the arrays below
+    ends: np.ndarray
+    x: np.ndarray  # composite world px of the image's top-left (panel offsets applied)
+    y: np.ndarray
+    image_id: np.ndarray
+    images: dict[int, np.ndarray]  # (h, w) shades + 1, 0 = transparent
+
+    def at(self, frame: float) -> range:
+        """Rows of the last recorded frame at or before `frame` (empty after the run)."""
+        i = int(np.searchsorted(self.frames, frame, side="right")) - 1
+        if i < 0 or frame > self.frames[-1] + 4:
+            return range(0)
+        return range(int(self.starts[i]), int(self.ends[i]))
+
+
+def load_scene_objects(
+    run_folder: Path, offsets: dict[int, tuple[int, int]]
+) -> SceneObjects | None:
+    """scene/ of a race folder, or None. `offsets`: map id -> composite offset (shown maps)."""
+    folder = run_folder / "scene"
+    if not (folder / "objects.parquet").exists():
+        return None
+    info = json.loads((folder / "scene.json").read_text())
+    table = pl.read_parquet(folder / "objects.parquet").filter(
+        pl.col("map_id").is_in(list(offsets))
+    )
+    # Lower OAM index is drawn on top: within a frame, draw the highest index first.
+    table = table.sort(["frame", "oam_index"], descending=[False, True])
+    frames, starts = np.unique(table["frame"].to_numpy(), return_index=True)
+    ends = np.append(starts[1:], len(table))
+    x = table["x"].to_numpy().astype(np.float32)
+    y = table["y"].to_numpy().astype(np.float32)
+    map_ids = table["map_id"].to_numpy()
+    for map_id, (dx, dy) in offsets.items():
+        on_map = map_ids == map_id
+        x[on_map] += dx
+        y[on_map] += dy
+    with np.load(folder / "images.npz") as archive:
+        images = {int(k): archive[k] for k in archive.files}
+    return SceneObjects(
+        int(info["individual_id"]),
+        frames,
+        starts,
+        ends,
+        x,
+        y,
+        table["image_id"].to_numpy(),
+        images,
+    )

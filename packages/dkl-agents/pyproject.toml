@@ -30,6 +30,7 @@ dkl-goexplore-migrate = "dkl_agents.goexplore.migrate:main"
 dkl-progress = "dkl_agents.progress:main"
 dkl-goexplore-assets = "dkl_agents.goexplore.assets:main"
 dkl-record-route = "dkl_agents.goexplore.record:main"
+dkl-ppo-race-scene = "dkl_agents.ppo.race_scene:main"
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]

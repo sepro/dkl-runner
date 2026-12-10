@@ -17,6 +17,34 @@ def config() -> RoutePPOConfig:
     return RoutePPOConfig.load(CONFIG, ["experiment_id=ppo_route_test"])
 
 
+LEVEL_3 = {
+    "name": "l3",
+    "envs": 1,
+    "level_start": 1.0,
+    "speed": False,
+    "level": {
+        "save_state": "l3_start_dk_partner",
+        "main_map": 0x09,
+        "bonus_maps": {0x38: 0, 0x26: 1},
+        "fall_fails_room": True,
+        "room_fall_ends_run": True,
+    },
+    "route": {"archive_run": "goexplore_l3_002", "max_archive_starts": 4000},
+}
+
+
+def multi_data() -> dict:
+    """multi.yaml with levels 1 to 3 (level 3 may be paused, commented out, in the live run)."""
+    import yaml
+
+    data = yaml.safe_load(CONFIG.with_name("multi.yaml").read_text())
+    if not any(level["name"] == "l3" for level in data["levels"]):
+        data["levels"].append(LEVEL_3)
+    data["ppo"]["n_envs"] = sum(level["envs"] for level in data["levels"])
+    data["level"], data["route"] = data["levels"][0]["level"], data["levels"][0]["route"]  # as load
+    return data
+
+
 def test_action_set_taps_like_the_runner():
     for action in TAPPED_A:
         for phase in range(20):
@@ -63,14 +91,13 @@ def test_eval_seeds_differ_per_checkpoint():
 
 
 def test_own_run_buffer_keeps_newest_samples():
-    import zlib
-
     from dkl_agents.ppo.own_runs import OwnRunBuffer
+    from dkl_agents.ppo.screen_pack import pack_screen
 
     def episode(n: int, value: int) -> dict:
         screen = np.full((4, 5, 2), value, np.uint8)
         return {
-            "screens": [zlib.compress(screen.tobytes())] * n,
+            "screens": [pack_screen(screen)] * n,
             "vectors": np.zeros((n, 3), np.float32),
             "actions": np.full(n, value, np.int64),
             "waypoints": np.arange(n),
@@ -120,8 +147,7 @@ def test_multi_level_config_gives_each_level_its_own_route_file():
 
     from dkl_agents.ppo.route import route_path
 
-    path = CONFIG.with_name("multi.yaml")
-    cfg = RoutePPOConfig.load(path)
+    cfg = RoutePPOConfig.model_validate(multi_data())
     single = [cfg.for_level(task) for task in cfg.levels]
     assert [c.level_name for c in single] == ["jj", "ff", "l3"]
     assert [c.level.main_map for c in single] == [0x01, 0x00, 0x09]
@@ -134,7 +160,7 @@ def test_multi_level_config_gives_each_level_its_own_route_file():
     assert cfg.levels[0].learned and cfg.levels[0].teacher is not None  # level 1 is protected
     assert route_path(config()).name == "route.pkl"  # single-level runs keep their file
     with pytest.raises(ValidationError, match="add up"):
-        RoutePPOConfig.load(path, ["ppo.n_envs=13"])
+        RoutePPOConfig.model_validate(multi_data() | {"ppo": multi_data()["ppo"] | {"n_envs": 13}})
 
 
 def test_scoped_logger_groups_the_charts_of_a_level():
@@ -332,16 +358,26 @@ def test_stall_needs_a_long_wait_without_a_new_best():
 
 
 def test_targeted_practice_per_level():
-    from pathlib import Path
-
     from dkl_agents.ppo.route_config import RoutePPOConfig
 
-    data = RoutePPOConfig.load(Path("configs/ppo/multi.yaml")).model_dump()
+    data = RoutePPOConfig.model_validate(multi_data()).model_dump()
     data["starts"]["targeted"]["mode"] = "after_stall"
     data["levels"][1]["targeted"] = "on"
+    data["levels"][1]["learned"] = False  # the live run marks level 2 learned since 147.5 M
     config = RoutePPOConfig.model_validate(data)
     modes = [config.for_level(task).starts.targeted.mode for task in config.levels]
     assert modes == ["off", "on", "after_stall"]  # level 1 is learned: never targeted
+
+
+def test_hard_spot_mark_per_level():
+    from dkl_agents.ppo.route_config import RoutePPOConfig
+
+    data = RoutePPOConfig.model_validate(multi_data()).model_dump()
+    data["bc"]["hazard_threshold"] = 0.12
+    data["levels"][2]["hazard_threshold"] = 0.2
+    config = RoutePPOConfig.model_validate(data)
+    marks = [config.for_level(task).bc.hazard_threshold for task in config.levels]
+    assert marks == [0.12, 0.12, 0.2]
 
 
 def test_hazard_span_counts_losses_soon_after_a_waypoint():

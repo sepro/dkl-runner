@@ -7,7 +7,7 @@ experiment_id: ppo_multi_002   # 001: without a teacher, level 1 fell from 92% t
 levels:
   - name: jj                       # level 1, Jungle Jaunt: already learned; the frozen teacher and practice keep it
     learned: true
-    envs: 3
+    envs: 4                        # 130.5 M: 3 to 4 (level 1 dipped to 77%)
     teacher: {run: ppo_route_jj_s11, checkpoint: ckpt_051250010.zip, weight: 1.0, batches: 8, batch_size: 256}
     level:
       save_state: jj_start_dk
@@ -16,10 +16,11 @@ levels:
       fall_fails_room: true
       room_fall_ends_run: true
     route: {archive_run: goexplore_jj_002, max_archive_starts: 4000}     # 2928 frames
-  - name: ff                       # level 2, Freezing Fun
-    envs: 14                       # M9: focus on level 2 until it is reliable (was 6)
+  - name: ff                       # level 2, Freezing Fun: 78% at 147.5 M (100 of 128 over four tests); a frozen teacher keeps it, as level 1
+    envs: 6                        # M13: most games to level 3 (28 from 135.5 M to 147.5 M)
+    teacher: {run: ppo_multi_002_ff_teacher, checkpoint: ckpt_147500012.zip, weight: 1.0, batches: 8, batch_size: 256}
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
-    targeted: "on"                 # M10: hard spots from level-start runs (stalled at about 10%)
+    targeted: "on"                 # M13: not "learned" (78%, not 90% as level 1): keep the hard-spot practice next to the teacher
     speed: false                   # M5: first complete the level, then make it fast (as level 1)
     warm_start_until: 52550000     # M3: clone the whole route for the first 300 k steps from 52.25 M
     level:
@@ -29,8 +30,8 @@ levels:
       fall_fails_room: true
       room_fall_ends_run: true
     route: {archive_run: goexplore_ff_001, max_archive_starts: 4000}     # 3940 frames
-  - name: l3                       # level 3, jungle with ropes over pits
-    envs: 1                        # M9: just enough practice to limit forgetting (was 5)
+  - name: l3                       # level 3, jungle with ropes over pits: back at 147.5 M (paused 135.5 M to 147.5 M for level 2)
+    envs: 22                       # M13: most games (4 until 135.5 M, paused until 147.5 M)
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
     speed: false
     warm_start_until: 52550000
@@ -85,7 +86,7 @@ bc:
   interleave_batches: 4
   interleave_weight: 1.0
   interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY.md 4)
-  hazard_threshold: 0.2           # 0.3 left waypoint 35 (0.27, half of level-start runs lost there) out (STRATEGY.md 4)
+  hazard_threshold: 0.12          # 0.2 from 119.6 M marked no level 2 spot (losses about 15% each at 133-139, 164-171) and practice stopped. 0.3 left waypoint 35 out (STRATEGY.md 4, 6)
   hazard_min_visits: 30
   hazard_decay: 0.9995
   hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY.md 4)
@@ -97,17 +98,18 @@ sil: {enabled: true, batches: 4, batch_size: 128, weight: 0.1, value_weight: 0.0
 # half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).
 pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, window: 8,
        min_excess: 8, quantile: 0.1, min_passes: 20}
-eval: {interval: 500000, stochastic: 24, deterministic: 1, envs: 1}   # envs: eval workers per level
+eval: {interval: 500000, stochastic: 32, deterministic: 1, envs: 2}   # envs: eval workers per level. 32 runs on 2 workers since 130 M (light workers: 126 MB each)
 
 ppo:
-  n_envs: 18                     # 3 + 14 + 1 (M9, about 0.7 GB per game); was 3 + 6 + 5
+  n_envs: 32                     # 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
   total_steps: 200000000
-  learning_rate: 0.0001         # S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
+  learning_rate: 0.00007        # M13: 7e-5 from 149 M (brake in 95% of rounds after level 3 came back); S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
   n_steps: 128
   batch_size: 256
   n_epochs: 4
   gamma: 0.995                   # 200-step horizon: the finish is 735 steps from the start
   ent_coef: 0.01
   clip_range: 0.1
+  target_kl: 0.02                 # M13: 0.02 from 151 M (brake in 73% of rounds after the lr cut to 7e-5). From 133.5 M: 0.015. Normal KL about 0.008; 134-135.5 M (collapse): 0.011-0.012
   device: auto
   seed: 0

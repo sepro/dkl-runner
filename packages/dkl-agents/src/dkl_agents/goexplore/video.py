@@ -33,7 +33,8 @@ def render(experiment_id: str, mask: int, scale: int, out_name: str | None = Non
     runner = Runner(config.level, config.cell, 1 << 30)
     runner.load(runner.start_state)
 
-    out = paths.movies_dir() / experiment_id / (out_name or f"route_mask{mask}.mp4")
+    name = paths.dated(out_name or f"route_mask{mask}.mp4")
+    out = paths.movies_dir() / paths.dated(experiment_id) / name
     out.parent.mkdir(parents=True, exist_ok=True)
     width, height = 160 * scale, (144 + HEADER) * scale
     ffmpeg = subprocess.Popen(

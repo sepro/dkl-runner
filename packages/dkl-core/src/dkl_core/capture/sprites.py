@@ -159,3 +159,65 @@ class SpriteCache:
             os.replace(tmp_png, self.folder / "atlas.png")
             os.replace(tmp_json, self.folder / "index.json")
             return len(index)
+
+
+@dataclass(frozen=True)
+class ObjectSprite:
+    """One OAM entry that is not the Kong: an enemy, item, barrel, platform or effect part."""
+
+    image: np.ndarray  # (h, w) shades + 1 after the object palette, 0 = transparent
+    screen_x: int
+    screen_y: int
+    oam_index: int  # lower index is drawn on top (DMG rule)
+    behind: bool  # OAM priority bit: behind background colors 1 to 3
+
+    @property
+    def image_id(self) -> int:
+        return sprite_id(self.image)
+
+
+def kong_block_end(oam: np.ndarray, tall: bool) -> int:
+    """First OAM index after the Kong's block (see the module docstring)."""
+    step = 2 if tall else 1
+    for index, tile in enumerate(oam[:, 2]):
+        if tile != step * index:
+            return index
+    return len(oam)
+
+
+def read_object_sprites(view: EmulatorView) -> list[ObjectSprite]:
+    """Every visible OAM entry after the Kong's block, with the palette applied.
+
+    For movies: the objects around one replayed run (enemies, barrels, platforms). The shades
+    are stored (not the color indices) because objects use both object palettes.
+    """
+    lcdc = view.byte(LCDC)
+    if not lcdc & 0x02:
+        return []
+    tall = bool(lcdc & 0x04)
+    height = 16 if tall else 8
+    oam = np.frombuffer(view.block(OAM, OAM_END), np.uint8).reshape(40, 4)
+    patterns = decode_patterns(view.block(0x8000, 0xA000))
+    palettes = [
+        np.array([0] + [((view.byte(reg) >> (2 * c)) & 3) + 1 for c in (1, 2, 3)], np.uint8)
+        for reg in (OBP0, OBP1)
+    ]
+    sprites = []
+    for index in range(kong_block_end(oam, tall), len(oam)):
+        y, x, tile, attributes = (int(v) for v in oam[index])
+        sx, sy = x - 8, y - 16
+        if not (-8 < sx < 160 and -height < sy < 144):
+            continue  # hidden entry
+        if tall:
+            pixels = np.vstack([patterns[tile & 0xFE], patterns[tile | 0x01]])
+        else:
+            pixels = patterns[tile]
+        if attributes & 0x20:
+            pixels = pixels[:, ::-1]
+        if attributes & 0x40:
+            pixels = pixels[::-1, :]
+        image = palettes[(attributes >> 4) & 1][pixels]
+        if not image.any():
+            continue
+        sprites.append(ObjectSprite(image.copy(), sx, sy, index, bool(attributes & 0x80)))
+    return sprites

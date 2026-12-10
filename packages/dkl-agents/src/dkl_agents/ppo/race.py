@@ -9,7 +9,8 @@ seeds from the checkpoint step, so a race is reproducible) and a stochastic poli
 eval. Writes data/runs/<experiment>_race_<steps>M/:
   replays/gen_0000_wNN.parquet   positions and sprites (movie tool, one group "generation 0")
   actions/gen_0000.parquet       per run: level frames (finishers only), bonus mask, letters, stop,
-                                 target (100%: both rooms and KONG) -> colours and the camera target
+                                 target (100%: both rooms and KONG) -> colours and the camera
+                                 target; seed and actions -> exact replays (dkl-ppo-race-scene)
   race.json                      summary
 """
 
@@ -42,6 +43,7 @@ def main() -> None:
     parser.add_argument("--record-every", type=int, default=2, help="frames between replay rows")
     parser.add_argument("--out", help="experiment id of the race (default: <id>_race_<steps>M)")
     parser.add_argument("--set", action="append", default=[])
+    parser.add_argument("--level", help="level of a multi-level config, e.g. ff (default: first)")
     parser.add_argument(
         "--input-delay", action="store_true", help="keep the config's random late inputs"
     )
@@ -49,11 +51,16 @@ def main() -> None:
 
     import torch
     from stable_baselines3 import PPO
-    from stable_baselines3.common.vec_env import SubprocVecEnv
 
     from .route_env import make_route_env
+    from .vec_env import LightSubprocVecEnv
 
     config = RoutePPOConfig.load(args.config, args.set)
+    if args.level:
+        tasks = {task.name: task for task in config.levels}
+        if args.level not in tasks:
+            raise SystemExit(f"no level {args.level} in {args.config}: {', '.join(tasks)}")
+        config = config.for_level(tasks[args.level])
     if not args.input_delay:
         config = config.without_input_delay()
     folder = paths.run_dir(config.experiment_id)
@@ -63,7 +70,8 @@ def main() -> None:
     if checkpoint is None or not checkpoint.exists():
         raise SystemExit(f"no checkpoint {checkpoint}")
     steps = int(checkpoint.stem.split("_")[-1])
-    race_id = args.out or f"{config.experiment_id}_race_{steps // 1_000_000}M"
+    level_part = f"_{args.level}" if args.level else ""
+    race_id = args.out or f"{config.experiment_id}{level_part}_race_{steps // 1_000_000}M"
     out = paths.run_dir(race_id)
     if (out / "replays").exists() and any((out / "replays").glob("*.parquet")):
         raise SystemExit(f"{out} already has replays; pick another --out")
@@ -77,7 +85,7 @@ def main() -> None:
 
     route_file = str(route_path(config))
     envs = min(args.envs, args.runs)
-    venv = SubprocVecEnv(
+    venv = LightSubprocVecEnv(
         [
             partial(make_route_env, EVAL_WORKER_BASE + i, config, route_file, True)
             for i in range(envs)
@@ -98,16 +106,26 @@ def main() -> None:
         venv.env_method("begin_eval", str(out), plan, args.record_every, indices=[i])
     remaining = [len(p) for p in plans]
     results: dict[int, dict] = {}
+    # The actions of every recorded run: a run replays exactly from its seed and its actions
+    # (dkl-ppo-race-scene records the objects around the fastest run for the movie).
+    taken: list[list[int]] = [[] for _ in range(envs)]
+    actions_of: dict[int, list[int]] = {}
+    seed_of: dict[int, int] = {}
     printed = 0
     observation = venv.reset()
     while any(remaining):
         actions, _ = model.predict(observation, deterministic=False)  # type: ignore[arg-type]
         observation, _, dones, infos = venv.step(actions)
         for i, done in enumerate(dones):
+            taken[i].append(int(actions[i]))
             if done and infos[i].get("recorded") and remaining[i] > 0:
                 context = infos[i]["episode_context"]
                 results[context.individual_id] = infos[i]["route"]
+                actions_of[context.individual_id] = taken[i]
+                seed_of[context.individual_id] = int(context.seed)
                 remaining[i] -= 1
+            if done:
+                taken[i] = []
         if len(results) // 32 > printed:
             printed = len(results) // 32
             print(f"  {len(results)}/{args.runs} runs done", flush=True)
@@ -126,6 +144,8 @@ def main() -> None:
             "letters": r["letters"],
             "target": bool(r["target"]),
             "progress": r["progress"],
+            "seed": seed_of[i],
+            "actions": actions_of[i],
         }
         for i, r in sorted(results.items())
     ]
@@ -134,6 +154,9 @@ def main() -> None:
     target = [r for r in rows if r["target"]]
     complete = [r for r in results.values() if r["target"]]
     summary = {
+        "config": str(args.config),
+        "level": args.level,
+        "record_every": args.record_every,
         "checkpoint": checkpoint.name,
         "runs": len(rows),
         "finished": sum(r["stop"] == "S05" for r in rows),

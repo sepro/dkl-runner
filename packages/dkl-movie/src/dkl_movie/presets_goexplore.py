@@ -27,6 +27,7 @@ from pathlib import Path
 
 from dkl_movie.config import JUNGLE_JAUNT_PANELS, MovieConfig
 from dkl_movie.data import data_root, load_runs
+from dkl_movie.naming import dated
 from dkl_movie.render import MovieRenderer
 
 PANELS = [p.model_dump() for p in JUNGLE_JAUNT_PANELS]
@@ -281,21 +282,21 @@ def main() -> None:
     )
     args = parser.parse_args()
     root = data_root(MovieConfig.model_validate({"data": data(args.experiment_id, "best")}).data)
-    out_dir = args.out_dir or root / "movies" / args.experiment_id
+    out_dir = args.out_dir or root / "movies" / dated(args.experiment_id)
     if args.race_finish_time:
-        print(race_finish_time(args.experiment_id, out_dir / "race_finish_time.mp4"))
+        print(race_finish_time(args.experiment_id, out_dir / dated("race_finish_time.mp4")))
         return
     if args.iteration_best:
-        print(iteration_best(args.experiment_id, out_dir / "iteration_best.mp4"))
+        print(iteration_best(args.experiment_id, out_dir / dated("iteration_best.mp4")))
         return
     if args.polish is not None:
-        out = out_dir / f"polish{args.polish}_generations.mp4"
+        out = out_dir / dated(f"polish{args.polish}_generations.mp4")
         print(polish_generations(args.experiment_id, args.polish, out))
         return
-    print(best_routes(args.experiment_id, out_dir / "best_routes.mp4"))
-    print(follow_both(args.experiment_id, out_dir / "follow_both.mp4"))
-    print(archive(args.experiment_id, out_dir / "archive.mp4"))
-    print(race(args.experiment_id, out_dir / "race.mp4"))
+    print(best_routes(args.experiment_id, out_dir / dated("best_routes.mp4")))
+    print(follow_both(args.experiment_id, out_dir / dated("follow_both.mp4")))
+    print(archive(args.experiment_id, out_dir / dated("archive.mp4")))
+    print(race(args.experiment_id, out_dir / dated("race.mp4")))
 
 
 if __name__ == "__main__":

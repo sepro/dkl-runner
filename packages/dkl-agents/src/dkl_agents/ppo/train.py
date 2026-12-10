@@ -39,6 +39,9 @@ class PPOSettings(StrictModel):
     gamma: float = 0.99
     ent_coef: float = 0.01
     clip_range: float = 0.1
+    # Brake (SB3 target_kl): an update round stops early when the policy has moved more than
+    # 1.5 x target_kl (approx KL) from the policy that played the rollout. None: no brake.
+    target_kl: float | None = Field(default=None, gt=0)
     device: str = "auto"
     seed: int = 0
 

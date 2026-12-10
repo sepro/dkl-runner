@@ -6,6 +6,9 @@ All runs start together. Colour = finish time, red-yellow-green (green fastest);
 not finish are grey. The camera follows the fastest 100% run (both bonus rooms and all KONG
 letters) into the bonus room panels. When no run reaches 100%, colour = share of the route, and the
 camera follows the furthest run.
+
+With `uv run dkl-ppo-race-scene <race>` first, the movie also shows the enemies, barrels and
+platforms around the fastest run (that run is played again in the emulator to record them).
 """
 
 from __future__ import annotations
@@ -15,7 +18,8 @@ import json
 from pathlib import Path
 
 from dkl_movie.config import MovieConfig
-from dkl_movie.data import data_root, load_runs
+from dkl_movie.data import data_root, load_runs, load_scene, load_scene_objects
+from dkl_movie.naming import dated
 from dkl_movie.presets_goexplore import data
 from dkl_movie.render import MovieRenderer
 
@@ -26,15 +30,20 @@ def race_movie(
     probe = MovieConfig.model_validate({"data": data(experiment, "replays")})
     runs = load_runs(probe.data, probe.selection)
     complete = [r for r in runs if r.attributes.get("target")]
+    root = data_root(probe.data)
+    # Enemies, barrels and platforms of one run (dkl-ppo-race-scene), when recorded.
+    objects = load_scene_objects(root / "runs" / experiment, load_scene(root, probe.data).offsets())
     finished = sum(r.attributes.get("finish_seconds") is not None for r in runs)
     if complete:
         target = min(complete, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))
+        if objects is not None:  # the camera follows the run whose objects are shown
+            target = next((r for r in runs if r.key == objects.run_key), target)
         best = float(target.attributes.get("finish_seconds") or 0)
         color = {"attribute": "finish_seconds", "colormap": "RdYlGn_r", "opacity": 0.9}
         text = (
             f"PPO: {len(runs)} agents, {finished} finish, {len(complete)} at 100% "
             f"(both rooms + KONG). Colour = finish time; camera follows the fastest 100% "
-            f"run ({best:.1f} s)"
+            f"run ({best:.1f} s)" + (", with its enemies and objects" if objects else "")
         )
     else:  # nobody completes the level (transfer test): how far do they get?
         target = max(runs, key=lambda r: float(r.attributes.get("progress") or 0))
@@ -59,7 +68,7 @@ def race_movie(
             "output": {"width": 1536, "height": 864, "speed": speed, "file": str(out), "crf": 26},
         }
     )
-    return MovieRenderer(config, runs=runs).render(progress=False)
+    return MovieRenderer(config, runs=runs, objects=objects).render(progress=False)
 
 
 def main() -> None:
@@ -72,7 +81,7 @@ def main() -> None:
     parser.add_argument("--title", help="replaces the default title")
     args = parser.parse_args()
     root = data_root(MovieConfig.model_validate({"data": data(args.experiment_id, "replays")}).data)
-    out = args.out or root / "movies" / args.experiment_id / "race_finish_time.mp4"
+    out = args.out or root / "movies" / dated(args.experiment_id) / dated("race_finish_time.mp4")
     out.parent.mkdir(parents=True, exist_ok=True)
     print(race_movie(args.experiment_id, out, args.zoom, title=args.title))
     summary = root / "runs" / args.experiment_id / "race.json"

@@ -63,6 +63,9 @@ class LevelTask(StrictModel):
     # Replaces starts.targeted.mode for this level. Learned levels never switch (no hard spots to
     # find: they are held by the teacher).
     targeted: Literal["off", "on", "after_stall"] | None = None
+    # Replaces bc.hazard_threshold for this level. On ppo_multi_002 the mark 0.12 brought back the
+    # practice on level 2 (no spot above 0.2), but level 3 fell from 8% to 0 to 3% at 100%.
+    hazard_threshold: float | None = Field(default=None, gt=0, lt=1)
 
 
 class TargetConfig(StrictModel):
@@ -140,8 +143,9 @@ class TargetedPractice(StrictModel):
     """
 
     # "off": all episodes; "on": level-start episodes; "after_stall": "off" until the level-start
-    # 100% rate of the evals stalls (then "on" for the rest of the run).
-    mode: Literal["off", "on", "after_stall"] = "off"
+    # 100% rate of the evals stalls (then "on" for the rest of the run). Default after_stall: on
+    # ppo_multi_002 "on" lifted level 2 from 10.1% to 24.2% at 100% (360 level-start runs, M10).
+    mode: Literal["off", "on", "after_stall"] = "after_stall"
     window: int = Field(default=8, ge=1)  # evals per rolling mean of the eval 100% rate
     patience: int = Field(default=16, ge=1)  # evals without a new best rolling mean
     min_gain: float = Field(default=0.02, ge=0)  # a new best must beat the old one by this much
@@ -331,6 +335,8 @@ class RoutePPOConfig(StrictModel):
             starts["targeted"] = self.starts.targeted.model_copy(update={"mode": "off"})
         if starts:
             update["starts"] = self.starts.model_copy(update=starts)
+        if task.hazard_threshold is not None:
+            update["bc"] = self.bc.model_copy(update={"hazard_threshold": task.hazard_threshold})
         return self.model_copy(update=update)
 
     def without_input_delay(self) -> RoutePPOConfig:

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from dkl_movie.config import MovieConfig
 from dkl_movie.data import data_root, load_runs
+from dkl_movie.naming import dated
 from dkl_movie.render import MovieRenderer
 
 
@@ -88,13 +89,13 @@ def main() -> None:
     root = data_root(
         MovieConfig.model_validate({"data": {"experiment_id": args.experiment_id}}).data
     )
-    out_dir = args.out_dir or root / "movies" / args.experiment_id
-    print(best_compilation(args.experiment_id, out_dir / "best_compilation.mp4", args.speed))
-    print(latest_best(args.experiment_id, out_dir / "latest_best.mp4"))
+    out_dir = args.out_dir or root / "movies" / dated(args.experiment_id)
+    print(best_compilation(args.experiment_id, out_dir / dated("best_compilation.mp4"), args.speed))
+    print(latest_best(args.experiment_id, out_dir / dated("latest_best.mp4")))
     for generation in args.generation:
         print(
             generation_movie(
-                args.experiment_id, generation, out_dir / f"generation_{generation:04d}.mp4"
+                args.experiment_id, generation, out_dir / dated(f"generation_{generation:04d}.mp4")
             )
         )
 

@@ -97,3 +97,42 @@ def test_progression_schedules_generations_one_after_another():
     renderer(cfg, runs)
     assert runs[0].start_offset == 0
     assert runs[1].start_offset > runs[0].last_frame
+
+
+def test_objects_of_the_followed_run_are_drawn_under_the_kongs():
+    from dkl_movie.data import SceneObjects
+
+    run = make_run(1, 2.0, 400, "S05")
+    # One white 8 x 8 object (the test background is black), 40 px right of the run's start.
+    image = np.full((8, 8), 1, np.uint8)
+    objects = SceneObjects(
+        run_key=1,
+        frames=np.array([0, 2]),
+        starts=np.array([0, 1]),
+        ends=np.array([1, 2]),
+        x=np.array([112, 112], np.float32),
+        y=np.array([290, 290], np.float32),
+        image_id=np.array([5, 5]),
+        images={5: image},
+    )
+    cfg = config(mode="follow", target=1)
+    with_objects = MovieRenderer(cfg, runs=[run], background=BG, sprites=SPRITES, objects=objects)
+    plain = renderer(cfg, [run])
+    a = np.asarray(with_objects.render_frame(0)).astype(int)
+    b = np.asarray(plain.render_frame(0)).astype(int)
+    changed = np.abs(a - b).sum(axis=2) > 0
+    assert changed.any()
+    assert (a[changed] == 255).all()  # the object pixels are white (shade 0)
+    assert objects.at(1000) == range(0)  # no objects after the run ended
+
+
+def test_scene_objects_pick_the_last_recorded_frame():
+    from dkl_movie.data import SceneObjects
+
+    objects = SceneObjects(
+        1, np.array([0, 2, 4]), np.array([0, 2, 3]), np.array([2, 3, 5]),
+        np.zeros(5, np.float32), np.zeros(5, np.float32), np.zeros(5, np.int64), {},
+    )  # fmt: skip
+    assert objects.at(0) == range(0, 2)
+    assert objects.at(3) == range(2, 3)
+    assert objects.at(-1) == range(0)

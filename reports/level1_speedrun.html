@@ -1,0 +1,180 @@
+<title>Jungle Jaunt Speedrun</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+  /* Layout: one reading column; a big record time up top, then charts, then the two tables. Game Boy greens. */
+  :root {
+    --bg: #f2f5e9; --panel: #e6ecd6; --fg: #1b2615; --muted: #5a6650; --line: #c9d3b6;
+    --accent: #306230; --accent-2: #8bac0f; --grid: #d6dec5; --warn: #b5532a;
+    --display: "Space Grotesk", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #11180f; --panel: #19221a; --fg: #dfe8cf; --muted: #9aa78c; --line: #2c3a2a; --accent: #9bbc0f; --accent-2: #5f8a2a; --grid: #243022; --warn: #e08a5c; color-scheme: dark } }
+  :root[data-theme="dark"] {
+    --bg: #11180f; --panel: #19221a; --fg: #dfe8cf; --muted: #9aa78c; --line: #2c3a2a; --accent: #9bbc0f; --accent-2: #5f8a2a; --grid: #243022; --warn: #e08a5c; color-scheme: dark }
+  body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.55; }
+  .page { max-width: 1000px; margin: 0 auto; padding-block: 40px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 44px; }
+  .page > * { min-width: 0; }
+  h1, h2 { font-family: var(--display); font-weight: 600; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(28px, 5vw, 40px); }
+  h2 { font-size: 21px; margin-bottom: 4px; }
+  p { margin: 0; max-width: 66ch; }
+  .muted { color: var(--muted); }
+  .eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .hero { display: flex; flex-wrap: wrap; gap: 24px 56px; align-items: end; justify-content: space-between; }
+  .hero > * { min-width: 0; }
+  .time { font-family: var(--mono); font-size: clamp(64px, 14vw, 120px); line-height: 1; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .time small { font-size: .3em; color: var(--muted); }
+  .facts { display: grid; grid-template-columns: auto auto; gap: 6px 20px; font-variant-numeric: tabular-nums; }
+  .facts dt { color: var(--muted); } .facts dd { margin: 0; text-align: right; font-family: var(--mono); }
+  .chart { position: relative; margin-top: 14px; }
+  .chart svg { display: block; width: 100%; }
+  .chart text { font-family: var(--body); font-size: 12px; fill: var(--muted); }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+  .scroll { overflow-x: auto; margin-top: 14px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.num, th.num { text-align: right; } td.wrap { white-space: normal; min-width: 220px; }
+  td.mono { font-family: var(--mono); }
+  tr.first td { font-weight: 500; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 10px; vertical-align: -1px; }
+  footer { font-size: 13px; }
+</style>
+
+<div class="page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Donkey Kong Land · level 1 · 100% runs</div>
+      <h1>Jungle Jaunt speedrun</h1>
+      <div class="time" id="best">—<small> s</small></div>
+      <p id="bestline" class="muted"></p>
+    </div>
+    <dl class="facts" id="facts"></dl>
+  </header>
+
+  <section>
+    <h2>How the record came down</h2>
+    <p class="muted">Each dot is a recorded 100% run (both bonus rooms, all KONG letters, the exit) that was faster than every run before it. The dashed line is the Go-Explore route the agent first copied.</p>
+    <div class="chart" id="records"></div>
+  </section>
+
+  <section>
+    <h2>How often the agent completes the level</h2>
+    <p class="muted">Share of test runs from the start that reach 100%, per million training steps, for the agent that trained only on level 1. The speed stage started at 40 million steps; its tests turned off the late-button noise used in training.</p>
+    <div class="chart" id="rate"></div>
+  </section>
+
+  <section>
+    <h2>How far runs get</h2>
+    <p class="muted">Average distance of the test runs, as a share of the 100% route.</p>
+    <div class="chart" id="distance"></div>
+  </section>
+
+  <section>
+    <h2>Leaderboard</h2>
+    <p class="muted">The same records, fastest first. Colours match the race movies: green is fast, red is slow.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Position</th><th class="num">Time</th><th class="num">Gap</th><th class="num">Frames</th><th class="num">Training steps (M)</th><th>Stage</th><th>Set</th></tr></thead>
+      <tbody id="board"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Speed experiments</h2>
+    <p class="muted">A record is one lucky run. This table shows the typical agent: how many test runs reach 100%, and their average time.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Experiment</th><th>What changed</th><th class="num">Test runs</th><th class="num">At 100%</th><th class="num">Average</th><th class="num">Best</th><th>Result</th></tr></thead>
+      <tbody id="tests"></tbody>
+    </table></div>
+  </section>
+
+  <footer class="muted">Snapshot of the level-1-only training (0 to 51.5 million steps), made 10 December 2026. Its 51.25 M checkpoint is the frozen teacher that keeps level 1 alive in the three-level agent. Live training progress is on the separate training dashboard.</footer>
+</div>
+
+<script>
+const DATA = {"records": [{"frames": 3918, "number": 1, "seconds": 65.3, "set_at": "2026-11-24T20:59:54+00:00", "step": "Learning the route", "steps_m": 2.75}, {"frames": 3682, "number": 2, "seconds": 61.37, "set_at": "2026-11-24T23:56:30+00:00", "step": "Learning the route", "steps_m": 8.5}, {"frames": 3552, "number": 3, "seconds": 59.2, "set_at": "2026-11-25T00:30:14+00:00", "step": "Learning the route", "steps_m": 9.75}, {"frames": 3457, "number": 4, "seconds": 57.62, "set_at": "2026-11-25T02:28:56+00:00", "step": "Learning the route", "steps_m": 14}, {"frames": 3401, "number": 5, "seconds": 56.68, "set_at": "2026-11-25T04:49:20+00:00", "step": "Learning the route", "steps_m": 19.25}, {"frames": 3313, "number": 6, "seconds": 55.22, "set_at": "2026-11-25T05:37:20+00:00", "step": "Learning the route", "steps_m": 21}, {"frames": 3229, "number": 7, "seconds": 53.82, "set_at": "2026-11-25T05:56:19+00:00", "step": "Learning the route", "steps_m": 21.75}, {"frames": 3201, "number": 8, "seconds": 53.35, "set_at": "2026-11-25T07:14:22+00:00", "step": "Learning the route", "steps_m": 24.75}, {"frames": 3169, "number": 9, "seconds": 52.82, "set_at": "2026-11-25T09:20:10+00:00", "step": "Learning the route", "steps_m": 29.25}, {"frames": 3123, "number": 10, "seconds": 52.05, "set_at": "2026-11-25T09:39:50+00:00", "step": "Learning the route", "steps_m": 30}, {"frames": 3109, "number": 11, "seconds": 51.82, "set_at": "2026-11-25T11:57:08+00:00", "step": "Learning the route", "steps_m": 32.75}, {"frames": 3100, "number": 12, "seconds": 51.67, "set_at": "2026-11-25T12:05:06+00:00", "step": "Learning the route", "steps_m": 33}, {"frames": 3081, "number": 13, "seconds": 51.35, "set_at": "2026-11-25T15:03:34+00:00", "step": "Learning the route", "steps_m": 38.75}, {"frames": 3047, "number": 14, "seconds": 50.78, "set_at": "2026-11-25T15:45:31+00:00", "step": "Learning the route", "steps_m": 39.75}, {"frames": 3017, "number": 15, "seconds": 50.28, "set_at": "2026-12-06T20:15:38+00:00", "step": "S2", "steps_m": 40.25}, {"frames": 3009, "number": 16, "seconds": 50.15, "set_at": "2026-12-06T21:20:30+00:00", "step": "S3", "steps_m": 41.5}, {"frames": 2978, "number": 17, "seconds": 49.63, "set_at": "2026-12-06T21:30:22+00:00", "step": "S4", "steps_m": 41.75}, {"frames": 2943, "number": 18, "seconds": 49.05, "set_at": "2026-12-06T21:39:46+00:00", "step": "S4", "steps_m": 42}, {"frames": 2861, "number": 19, "seconds": 47.68, "set_at": "2026-12-06T21:58:05+00:00", "step": "S4", "steps_m": 42.5}, {"frames": 2847, "number": 20, "seconds": 47.45, "set_at": "2026-12-06T23:04:11+00:00", "step": "S6", "steps_m": 43.25}, {"frames": 2841, "number": 21, "seconds": 47.35, "set_at": "2026-12-06T23:12:41+00:00", "step": "S6", "steps_m": 43.5}, {"frames": 2816, "number": 22, "seconds": 46.93, "set_at": "2026-12-06T23:34:59+00:00", "step": "S7", "steps_m": 44}, {"frames": 2786, "number": 23, "seconds": 46.43, "set_at": "2026-12-06T23:44:00+00:00", "step": "S7", "steps_m": 44.25}, {"frames": 2773, "number": 24, "seconds": 46.22, "set_at": "2026-12-07T00:10:30+00:00", "step": "S7", "steps_m": 45}, {"frames": 2761, "number": 25, "seconds": 46.02, "set_at": "2026-12-07T07:34:24+00:00", "step": "S8", "steps_m": 46.75}, {"frames": 2756, "number": 26, "seconds": 45.93, "set_at": "2026-12-07T07:55:02+00:00", "step": "S8", "steps_m": 47}, {"frames": 2747, "number": 27, "seconds": 45.78, "set_at": "2026-12-07T07:57:41+00:00", "step": "S8", "steps_m": 47.25}, {"frames": 2733, "number": 28, "seconds": 45.55, "set_at": "2026-12-07T09:03:35+00:00", "step": "S9", "steps_m": 48.5}], "tests": [{"best_seconds": 50.68, "change": "The agents before the speed work", "mean_seconds": 55.5, "order": 0, "rate_pct": 37.9, "runs": 224, "step": "Baseline", "verdict": "Starting point"}, {"best_seconds": 50.28, "change": "Copy the Go-Explore route where the agents are slow", "mean_seconds": 54.99, "order": 1, "rate_pct": 12.5, "runs": 64, "step": "S2", "verdict": "Faster runs, but the agents memorised the route. Dropped"}, {"best_seconds": 50.9, "change": "Copy only the agents\u2019 own fastest passes", "mean_seconds": 54.58, "order": 2, "rate_pct": 47.7, "runs": 128, "step": "S2b", "verdict": "More reliable. Kept"}, {"best_seconds": 50.15, "change": "Reward for building up speed", "mean_seconds": 53.03, "order": 3, "rate_pct": 43.8, "runs": 96, "step": "S3", "verdict": "Faster. Kept"}, {"best_seconds": 47.67, "change": "Reward for keeping speed: runs, ledges and enemy bounces", "mean_seconds": 50.2, "order": 4, "rate_pct": 49.1, "runs": 224, "step": "S4", "verdict": "Big step forward, beats the Go-Explore route. Kept"}, {"best_seconds": 48.02, "change": "3% of button presses come slightly late", "mean_seconds": 50.48, "order": 5, "rate_pct": 39.1, "runs": 64, "step": "S5", "verdict": "No gain"}, {"best_seconds": 46.78, "change": "Smaller learning steps, late button presses still on", "mean_seconds": 49.33, "order": 6, "rate_pct": 58.9, "runs": 224, "step": "S6", "verdict": "Faster and more reliable. Kept"}, {"best_seconds": 46.28, "change": "More training with the S6 settings", "mean_seconds": 47.97, "order": 7, "rate_pct": 74.1, "runs": 224, "step": "S7", "verdict": "The average run beats the Go-Explore route. Kept"}, {"best_seconds": 45.78, "change": "Copy only the fastest 10% of their own passes", "mean_seconds": 47.18, "order": 8, "rate_pct": 86.6, "runs": 448, "step": "S8", "verdict": "Faster and far more reliable. Kept"}, {"best_seconds": 45.55, "change": "More training with the S8 settings", "mean_seconds": 46.99, "order": 9, "rate_pct": 85.5, "runs": 448, "step": "S9", "verdict": "Slightly faster, as reliable as S8. Kept"}, {"best_seconds": 45.7, "change": "Copy their fastest passes three times as strongly", "mean_seconds": 46.76, "order": 10, "rate_pct": 88.8, "runs": 448, "step": "S10", "verdict": "Most agents now catch the hidden rope directly. Kept"}, {"best_seconds": 45.65, "change": "More training with the S10 settings", "mean_seconds": 46.62, "order": 11, "rate_pct": 91.3, "runs": 448, "step": "S11", "verdict": "Best level 1 agents. The speed work ends here"}], "solo": [{"steps_m": 1.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 21.2}, {"steps_m": 2.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 24.4}, {"steps_m": 3.0, "finished": 1, "runs": 128, "rate_pct": 0.8, "progress_pct": 26.1}, {"steps_m": 4.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 21.9}, {"steps_m": 5.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 21.0}, {"steps_m": 6.0, "finished": 1, "runs": 128, "rate_pct": 0.8, "progress_pct": 23.5}, {"steps_m": 7.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 22.0}, {"steps_m": 8.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 23.9}, {"steps_m": 9.0, "finished": 5, "runs": 128, "rate_pct": 3.9, "progress_pct": 26.8}, {"steps_m": 10.0, "finished": 2, "runs": 128, "rate_pct": 1.6, "progress_pct": 28.1}, {"steps_m": 11.0, "finished": 5, "runs": 128, "rate_pct": 3.9, "progress_pct": 29.2}, {"steps_m": 12.0, "finished": 0, "runs": 128, "rate_pct": 0.0, "progress_pct": 22.7}, {"steps_m": 13.0, "finished": 2, "runs": 128, "rate_pct": 1.6, "progress_pct": 27.1}, {"steps_m": 14.0, "finished": 3, "runs": 128, "rate_pct": 2.3, "progress_pct": 28.2}, {"steps_m": 15.0, "finished": 3, "runs": 128, "rate_pct": 2.3, "progress_pct": 28.8}, {"steps_m": 16.0, "finished": 5, "runs": 128, "rate_pct": 3.9, "progress_pct": 26.5}, {"steps_m": 17.0, "finished": 12, "runs": 128, "rate_pct": 9.4, "progress_pct": 32.3}, {"steps_m": 18.0, "finished": 14, "runs": 128, "rate_pct": 10.9, "progress_pct": 34.7}, {"steps_m": 19.0, "finished": 15, "runs": 128, "rate_pct": 11.7, "progress_pct": 37.2}, {"steps_m": 20.0, "finished": 13, "runs": 128, "rate_pct": 10.2, "progress_pct": 37.4}, {"steps_m": 21.0, "finished": 14, "runs": 128, "rate_pct": 10.9, "progress_pct": 34.8}, {"steps_m": 22.0, "finished": 29, "runs": 128, "rate_pct": 22.7, "progress_pct": 42.9}, {"steps_m": 23.0, "finished": 33, "runs": 128, "rate_pct": 25.8, "progress_pct": 49.3}, {"steps_m": 24.0, "finished": 33, "runs": 128, "rate_pct": 25.8, "progress_pct": 48.4}, {"steps_m": 25.0, "finished": 43, "runs": 128, "rate_pct": 33.6, "progress_pct": 53.8}, {"steps_m": 26.0, "finished": 17, "runs": 128, "rate_pct": 13.3, "progress_pct": 39.7}, {"steps_m": 27.0, "finished": 22, "runs": 128, "rate_pct": 17.2, "progress_pct": 41.2}, {"steps_m": 28.0, "finished": 26, "runs": 128, "rate_pct": 20.3, "progress_pct": 48.5}, {"steps_m": 29.0, "finished": 33, "runs": 128, "rate_pct": 25.8, "progress_pct": 45.7}, {"steps_m": 30.0, "finished": 33, "runs": 128, "rate_pct": 25.8, "progress_pct": 51.9}, {"steps_m": 31.0, "finished": 32, "runs": 128, "rate_pct": 25.0, "progress_pct": 48.2}, {"steps_m": 32.0, "finished": 63, "runs": 128, "rate_pct": 49.2, "progress_pct": 63.1}, {"steps_m": 33.0, "finished": 71, "runs": 128, "rate_pct": 55.5, "progress_pct": 69.9}, {"steps_m": 34.0, "finished": 44, "runs": 128, "rate_pct": 34.4, "progress_pct": 52.4}, {"steps_m": 35.0, "finished": 51, "runs": 128, "rate_pct": 39.8, "progress_pct": 59.7}, {"steps_m": 36.0, "finished": 40, "runs": 128, "rate_pct": 31.2, "progress_pct": 57.8}, {"steps_m": 37.0, "finished": 39, "runs": 128, "rate_pct": 30.5, "progress_pct": 54.5}, {"steps_m": 38.0, "finished": 36, "runs": 128, "rate_pct": 28.1, "progress_pct": 51.8}, {"steps_m": 39.0, "finished": 57, "runs": 128, "rate_pct": 44.5, "progress_pct": 62.9}, {"steps_m": 40.0, "finished": 48, "runs": 128, "rate_pct": 37.5, "progress_pct": 57.1}, {"steps_m": 41.0, "finished": 61, "runs": 128, "rate_pct": 47.7, "progress_pct": 64.7}, {"steps_m": 42.0, "finished": 68, "runs": 128, "rate_pct": 53.1, "progress_pct": 68.2}, {"steps_m": 43.0, "finished": 61, "runs": 128, "rate_pct": 47.7, "progress_pct": 65.8}, {"steps_m": 44.0, "finished": 69, "runs": 128, "rate_pct": 53.9, "progress_pct": 65.7}, {"steps_m": 45.0, "finished": 86, "runs": 128, "rate_pct": 67.2, "progress_pct": 76.9}, {"steps_m": 46.0, "finished": 87, "runs": 128, "rate_pct": 68.0, "progress_pct": 78.8}, {"steps_m": 47.0, "finished": 93, "runs": 128, "rate_pct": 72.7, "progress_pct": 84.0}, {"steps_m": 48.0, "finished": 105, "runs": 128, "rate_pct": 82.0, "progress_pct": 92.9}, {"steps_m": 49.0, "finished": 105, "runs": 128, "rate_pct": 82.0, "progress_pct": 92.7}, {"steps_m": 50.0, "finished": 103, "runs": 128, "rate_pct": 80.5, "progress_pct": 91.0}, {"steps_m": 51.0, "finished": 111, "runs": 128, "rate_pct": 86.7, "progress_pct": 94.0}, {"steps_m": 51.5, "finished": 56, "runs": 64, "rate_pct": 87.5, "progress_pct": 94.0}], "route_seconds": 48.8};
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const f2 = (v) => v.toFixed(2);
+const recs = [...DATA.records].sort((a, b) => a.number - b.number);
+const fastest = [...recs].sort((a, b) => a.frames - b.frames);
+const best = fastest[0];
+document.getElementById('best').firstChild.textContent = f2(best.seconds);
+document.getElementById('bestline').textContent = `Set at ${best.steps_m} million training steps (${best.step}), ${f2(DATA.route_seconds - best.seconds)} s faster than the Go-Explore route (${DATA.route_seconds} s).`;
+const last = DATA.solo.at(-1);
+const facts = [['Records', String(recs.length)], ['First record', `${f2(recs[0].seconds)} s`], ['Time saved', `${f2(recs[0].seconds - best.seconds)} s`],
+  ['Runs at 100% at the end', `${Math.round(last.rate_pct)}%`], ['Training steps', `${last.steps_m} M`]];
+document.getElementById('facts').replaceChildren(...facts.flatMap(([k, v]) => { const dt = document.createElement('dt'); dt.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; return [dt, dd]; }));
+
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, parent, text) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text !== undefined) e.textContent = text; parent.appendChild(e); return e; }
+function ticks(lo, hi, n) { const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0)); const step = [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= step0); const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6)); return out; }
+
+// One line chart: points [{x, y, tip}], optional step line and reference lines.
+function chart(box, pts, {yMin, yMax, yFmt, yTitle, step = false, refs = [], marks = []}) {
+  const draw = () => {
+    const width = box.clientWidth, height = 300, m = {top: 24, right: 20, bottom: 40, left: 52};
+    box.replaceChildren();
+    const svg = el('svg', {width, height, role: 'img', 'aria-label': yTitle}, box);
+    const xMax = Math.max(...pts.map((p) => p.x)) * 1.02;
+    const X = (v) => m.left + (v / xMax) * (width - m.left - m.right);
+    const Y = (v) => m.top + (1 - (v - yMin) / (yMax - yMin)) * (height - m.top - m.bottom);
+    el('text', {x: 0, y: 12}, svg, yTitle);
+    for (const t of ticks(yMin, yMax, 4)) {
+      el('line', {x1: m.left, x2: width - m.right, y1: Y(t), y2: Y(t), stroke: css('--grid')}, svg);
+      el('text', {x: m.left - 8, y: Y(t), dy: '.32em', 'text-anchor': 'end'}, svg, yFmt(t));
+    }
+    for (const t of ticks(0, xMax, width < 500 ? 3 : 6)) el('text', {x: X(t), y: height - m.bottom + 18, 'text-anchor': 'middle'}, svg, String(t));
+    el('text', {x: width - m.right, y: height - 4, 'text-anchor': 'end'}, svg, 'Training steps (millions)');
+    for (const r of refs) {
+      el('line', {x1: m.left, x2: width - m.right, y1: Y(r.y), y2: Y(r.y), stroke: css('--warn'), 'stroke-dasharray': '5 4'}, svg);
+      el('text', {x: width - m.right, y: Y(r.y) - 6, 'text-anchor': 'end'}, svg, r.label);
+    }
+    for (const k of marks) {
+      el('line', {x1: X(k.x), x2: X(k.x), y1: m.top, y2: height - m.bottom, stroke: css('--line'), 'stroke-dasharray': '3 3'}, svg);
+      el('text', {x: X(k.x) - 6, y: m.top + 10, 'text-anchor': 'end'}, svg, k.label);
+    }
+    let d = '';
+    pts.forEach((p, i) => { d += i === 0 ? `M${X(p.x)},${Y(p.y)}` : step ? `H${X(p.x)}V${Y(p.y)}` : `L${X(p.x)},${Y(p.y)}`; });
+    el('path', {d, fill: 'none', stroke: css('--accent'), 'stroke-width': 2}, svg);
+    for (const p of pts) el('circle', {cx: X(p.x), cy: Y(p.y), r: 3.5, fill: css('--accent')}, svg);
+    const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; box.appendChild(tip);
+    svg.addEventListener('pointermove', (ev) => {
+      const r = svg.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
+      let near = pts[0], dist = Infinity;
+      for (const p of pts) { const dd = Math.hypot(X(p.x) - px, Y(p.y) - py); if (dd < dist) { dist = dd; near = p; } }
+      tip.hidden = false; tip.textContent = near.tip;
+      const w = tip.offsetWidth; tip.style.left = `${Math.max(0, Math.min(width - w, X(near.x) - w / 2))}px`; tip.style.top = `${Math.max(0, Y(near.y) - 42)}px`;
+    });
+    svg.addEventListener('pointerleave', () => { tip.hidden = true; });
+  };
+  draw();
+  new ResizeObserver(draw).observe(box);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+}
+
+const secs = recs.map((r) => r.seconds);
+chart(document.getElementById('records'), recs.map((r) => ({x: r.steps_m, y: r.seconds, tip: `${f2(r.seconds)} s at ${r.steps_m} M (${r.step})`})),
+  {yMin: Math.floor(Math.min(...secs, DATA.route_seconds) - 1), yMax: Math.ceil(Math.max(...secs) + 1), yFmt: (v) => `${v} s`, yTitle: 'Record time (seconds)', step: true,
+   refs: [{y: DATA.route_seconds, label: `Go-Explore route ${DATA.route_seconds} s`}]});
+chart(document.getElementById('rate'), DATA.solo.map((r) => ({x: r.steps_m, y: r.rate_pct, tip: `${r.steps_m} M: ${r.finished} of ${r.runs} runs at 100% (${r.rate_pct}%)`})),
+  {yMin: 0, yMax: 100, yFmt: (v) => `${v}%`, yTitle: 'Runs at 100%', marks: [{x: 40, label: 'Speed stage'}]});
+chart(document.getElementById('distance'), DATA.solo.map((r) => ({x: r.steps_m, y: r.progress_pct, tip: `${r.steps_m} M: average distance ${r.progress_pct}%`})),
+  {yMin: 0, yMax: 100, yFmt: (v) => `${v}%`, yTitle: 'Average distance', marks: [{x: 40, label: 'Speed stage'}]});
+
+const lo = best.seconds, hi = Math.max(...secs);
+const color = (s) => { const t = hi === lo ? 1 : (hi - s) / (hi - lo); return `hsl(${Math.round(t * 120)} 65% 45%)`; };
+function rows(id, list, build) {
+  document.getElementById(id).replaceChildren(...list.map((r, i) => {
+    const tr = document.createElement('tr'); if (i === 0 && id === 'board') tr.className = 'first';
+    for (const [v, cls] of build(r, i)) { const td = document.createElement('td'); if (cls) td.className = cls; if (v instanceof Node) td.append(v); else td.textContent = v; tr.append(td); }
+    return tr;
+  }));
+}
+const day = (iso) => new Date(iso).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', timeZone: 'Etc/GMT-1'});
+rows('board', fastest, (r, i) => { const s = document.createElement('span'); const sw = document.createElement('i'); sw.className = 'sw'; sw.style.background = color(r.seconds); s.append(sw, String(i + 1));
+  return [[s], [`${f2(r.seconds)} s`, 'num mono'], [i ? `+${f2(r.seconds - best.seconds)}` : '—', 'num mono'], [String(r.frames), 'num'], [String(r.steps_m), 'num'], [r.step], [day(r.set_at)]]; });
+rows('tests', DATA.tests, (r) => [[r.step], [r.change, 'wrap'], [String(r.runs), 'num'], [`${Math.round(r.rate_pct)}%`, 'num'],
+  [r.mean_seconds ? `${f2(r.mean_seconds)} s` : '—', 'num mono'], [r.best_seconds ? `${f2(r.best_seconds)} s` : '—', 'num mono'], [r.verdict, 'wrap']]);
+</script>

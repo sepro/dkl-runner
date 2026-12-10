@@ -16,7 +16,18 @@ from PIL import Image, ImageDraw
 
 from dkl_movie.camera import Camera, View
 from dkl_movie.config import MovieConfig
-from dkl_movie.data import Background, Run, Scene, data_root, load_runs, load_scene, load_sprites
+from dkl_movie.data import (
+    DMG_GRAY,
+    DMG_GREEN,
+    Background,
+    Run,
+    Scene,
+    SceneObjects,
+    data_root,
+    load_runs,
+    load_scene,
+    load_sprites,
+)
 from dkl_movie.draw import (
     STOP_COLORS,
     category_legend,
@@ -61,8 +72,13 @@ class MovieRenderer:
         runs: list[Run] | None = None,
         background: Background | None = None,
         sprites: dict[int, np.ndarray] | None = None,
+        objects: SceneObjects | None = None,
     ) -> None:
         self.config = config
+        # Enemies, barrels and platforms around one run (dkl-ppo-race-scene), drawn under the
+        # Kongs. Scaled images are cached per (image, scale).
+        self.objects = objects
+        self._object_images: dict[tuple[int, int], Image.Image] = {}
         root = data_root(config.data)
         self.runs = runs if runs is not None else load_runs(config.data, config.selection)
         if not self.runs:
@@ -293,6 +309,42 @@ class MovieRenderer:
         ghost = ghost_image(image.tobytes(), image.shape, fill, scale, outline, alpha)
         layer.alpha_composite(ghost, (int(round(px)) - 1, int(round(py)) - 1))
 
+    def _draw_objects(
+        self, layer: Image.Image, view: View, rect, frame_time: float, x_range
+    ) -> None:
+        objects = self.objects
+        if objects is None or view.zoom < 1:
+            return
+        run = next((r for r in self.runs if r.key == objects.run_key), None)
+        if run is None:
+            return
+        shades = DMG_GREEN if self.config.color.background_palette == "green" else DMG_GRAY
+        scale = max(1, round(view.zoom))
+        x_lo, x_hi = x_range
+        for row in objects.at(frame_time - run.start_offset):
+            x, y = float(objects.x[row]), float(objects.y[row])
+            if not x_lo <= x < x_hi:
+                continue
+            key = (int(objects.image_id[row]), scale)
+            image = self._object_images.get(key)
+            if image is None:
+                pixels = objects.images[key[0]]
+                rgba = np.zeros((*pixels.shape, 4), np.uint8)
+                opaque = pixels > 0
+                rgba[opaque, :3] = shades[pixels[opaque] - 1]
+                rgba[opaque, 3] = 255
+                image = Image.fromarray(rgba).resize(
+                    (pixels.shape[1] * scale, pixels.shape[0] * scale), Image.Resampling.NEAREST
+                )
+                self._object_images[key] = image
+            px, py = (int(round(v)) for v in self._world_to_panel(view, rect, x, y))
+            # alpha_composite takes no negative offsets: cut the part left of or above the frame.
+            left, top = max(0, -px), max(0, -py)
+            outside = px >= layer.width or py >= layer.height
+            if outside or left >= image.width or top >= image.height:
+                continue
+            layer.alpha_composite(image, (px + left, py + top), (left, top))
+
     def _marker(self, layer: Image.Image, view: View, rect, run: Run, age: float, lifetime: float):
         alpha = int(255 * max(0.0, 1 - age / lifetime))
         if alpha <= 0:
@@ -356,6 +408,7 @@ class MovieRenderer:
         lifetime = cfg.overlays.death_marker_seconds * EMU_FPS
         for panel_view, rect, (x_lo, x_hi) in self._panels(view):
             self._draw_background(canvas, panel_view, rect)
+            self._draw_objects(layer, panel_view, rect, frame_time, (x_lo, x_hi))
             for run in members:  # markers below the ghosts
                 age = frame_time - run.start_offset - run.last_frame
                 if 0 < age <= lifetime and x_lo <= run.x[-1] < x_hi:

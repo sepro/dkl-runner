@@ -61,7 +61,11 @@ Result (S11, 51.25 M steps): 91% at 100%, mean 46.6 s. Record 45.55 s. The Go-Ex
 | M7 | The policy sees the buttons it holds (`button_inputs`) | Level 3 ran off treetops with A held: fixed. Both curricula reached the level start. |
 | M8 | Level start for about 40% of the episodes | Level 2: 2.9% to 8.1% at 100%. Level 3: no gain. |
 | M9 | Levels one by one: 3 / 14 / 1 workers for levels 1 / 2 / 3 (18 games) | Level 2: 10.1%, distance 37% to 45%. Level 3: 6.4% with one game. |
-| M10 | Targeted practice (Section 6) | Running since 112.0 M. First tests: level 2 at 22%, distance 56%. Judge from 116 M against 10.1%. |
+| M10 | Targeted practice (Section 6) | 112.0 to 115.75 M (360 runs per level): level 2 10.1% to 24.2%, distance 45% to 57%. Level 3: 6.4% to 9.2%. Level 1: 88%. It works. |
+| M11 | Hard-spot mark 0.12 (was 0.2) from 129.75 M: no level 2 spot passed 0.2 after 119.6 M, so the practice had stopped | Level 2 marked 133-139 (bonus entrance) and 164-171 again. Level 3 first fell to 0 to 3% (12% mark and 1 to 4 games), then rose to 35% distance |
+| M12 | 18 to 32 training games (light game workers, Section 7) | 527 to about 730 steps/s. From 134 M level 2 fell from 16/32 to 2-3/32: entropy -0.13 to -0.21, approx KL 0.007 to 0.012, value loss 80 to 99. Rolled back to 133 M; level 3 paused (all compute on level 2) |
+| M12b | KL brake (`ppo.target_kl` 0.015) after the 133 M rollback | Level 2 rose from 16/32 to 78% at 100% over 147 M (100 of 128 in the last four tests). The brake stopped 7 to 11% of the rounds, most right after the restart. No new collapse |
+| M13 | Level 2 learned: frozen teacher (the 147.5 M checkpoint), 6 games. Level 3 back with 22 games (state from before the rollback). Level 1: 4 games | Started at 147.5 M. Rule: replace a teacher only when a newer checkpoint has at least the same 100% rate and a faster mean time in a 256-run race. 149 M: lr 7e-5 (brake in 95% of rounds). 151 M: target_kl 0.02 (brake still in 73% of rounds) |
 
 ## 6. Targeted practice (M10)
 
@@ -69,12 +73,15 @@ Problem: the hard-spot map counted all episodes. Most episodes start from route 
 
 Solution: measure the hard spots from level-start runs only. Count the losses in the next 8 waypoints per visit (`HazardMap(span=8)`). `starts.targeted.mode`: `"on"`, or `after_stall` (no new best of the 8-test mean for 16 tests). A learned level never switches.
 
-If it works: make `after_stall` the default.
+Result: it works (M10). `after_stall` is now the default. A new level gets targeted practice when it stalls.
 
 Note: write `"on"` with quotes in YAML. A bare `on` is `true`.
 
 ## 7. Hardware and memory
 
-1. About 527 steps/s with 18 games. A test round of 72 runs takes about 2.5 minutes per 250 k steps.
-2. Each game uses about 0.7 GB. The trainer uses about 5 GB. WSL has 24 GB.
-3. Restart right after a checkpoint to free memory. No data is lost.
+1. Profile before you optimise (`py-spy record -p <pid>` on the trainer and one game). On `ppo_multi_002` (130 M) the CPU was 72% idle and each game waited 82% of the time: the trainer process was the limit, not the emulator.
+2. Own-run screens are 2-bit packed (`screen_pack`), not zlib. zlib took 15% of the trainer. Result: 527 to 645 steps/s with 18 games (+22%).
+3. Game processes must not import torch (`light_worker`, `LightSubprocVecEnv`). Do not send SB3 classes to a game (VecMonitor sends `Monitor`). Result: 630 MB to about 150 MB per game; available memory 4 GB to 15 GB.
+4. Tests: every 500 k steps, 32 runs per level on 2 test games per level (since 130.5 M).
+5. The trainer uses about 3 GB. WSL has 24 GB.
+6. Restart right after a checkpoint to free memory. No data is lost.
