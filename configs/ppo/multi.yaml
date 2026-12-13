@@ -1,4 +1,4 @@
-# One policy for levels 1, 2 and 3, from the level 1 speed policy (STRATEGY.md 5).
+# One policy for levels 1, 2 and 3 (and level 4 at a low rate from 228 M), from the level 1 speed policy (STRATEGY.md 5).
 # Setup: copy a level 1 checkpoint to data/runs/ppo_multi_002/checkpoints/.
 # Run:   uv run dkl-train-ppo-route configs/ppo/multi.yaml      (resumes from the last checkpoint)
 # Evals per level: data/runs/ppo_multi_002_<level>/eval.jsonl; charts: jj/, ff/ and l3/ in TensorBoard.
@@ -8,7 +8,7 @@ levels:
   - name: jj                       # level 1, Jungle Jaunt: already learned; the frozen teacher and practice keep it
     learned: true
     envs: 4                        # 130.5 M: 3 to 4 (level 1 dipped to 77%)
-    teacher: {run: ppo_route_jj_s11, checkpoint: ckpt_051250010.zip, weight: 1.0, batches: 8, batch_size: 256}
+    teacher: {run: ppo_route_jj_s11, checkpoint: ckpt_051250010.zip, weight: 1.0, batches: 10, batch_size: 256}   # M15b (208.5 M): 14 -> 10, level 1 at 87-92%: relax a little for levels 2 and 3 (user). M14c (190 M): 8 -> 14 (about n_envs/18 = 32/18). Level 1 at 77-81% since M14 (was 86%)
     level:
       save_state: jj_start_dk
       main_map: 0x01
@@ -17,8 +17,9 @@ levels:
       room_fall_ends_run: true
     route: {archive_run: goexplore_jj_002, max_archive_starts: 4000}     # 2928 frames
   - name: ff                       # level 2, Freezing Fun: 78% at 147.5 M (100 of 128 over four tests); a frozen teacher keeps it, as level 1
-    envs: 6                        # M13: most games to level 3 (28 from 135.5 M to 147.5 M)
-    teacher: {run: ppo_multi_002_ff_teacher, checkpoint: ckpt_147500012.zip, weight: 1.0, batches: 8, batch_size: 256}
+    envs: 8                        # M17 (228 M): 10 -> 8, 2 games to level 4 (level 2 at 84% over four tests). M15 (207.5 M): 6 -> 10, user: keep level 2 above 65%. M13: most games to level 3 (28 from 135.5 M to 147.5 M)
+    teacher: {run: ppo_multi_002_ff_teacher, checkpoint: ckpt_147500012.zip, weight: 1.0, batches: 14, batch_size: 256}   # M15 (207.5 M): 8 -> 14, as level 1 in M14c (77-81% -> 87-92%)
+    imitate: true                  # M15c (209 M): also clone its own best runs (SIL, cloning near hard spots) next to the teacher (user)
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
     targeted: "on"                 # M13: not "learned" (78%, not 90% as level 1): keep the hard-spot practice next to the teacher
     speed: false                   # M5: first complete the level, then make it fast (as level 1)
@@ -31,10 +32,21 @@ levels:
       room_fall_ends_run: true
     route: {archive_run: goexplore_ff_001, max_archive_starts: 4000}     # 3940 frames
   - name: l3                       # level 3, jungle with ropes over pits: back at 147.5 M (paused 135.5 M to 147.5 M for level 2)
-    envs: 22                       # M13: most games (4 until 135.5 M, paused until 147.5 M)
+    envs: 18                       # M15 (207.5 M): 22 -> 18 (4 games to level 2). M13: most games (4 until 135.5 M, paused until 147.5 M). M16: still most games (user)
+    # M16 (226.5 M, 12 Dec): frozen teacher from the level 3 specialist (S1), its 238 M checkpoint: 66.0% at 100%,
+    # distance 75.8%, mean 46.62 s in a 256-run race (generalist at 226.5 M: 49.2% over four tests)
+    teacher: {run: ppo_l3_spec_001_teacher, checkpoint: ckpt_238000012.zip, weight: 1.0, batches: 14, batch_size: 256}
+    imitate: true                  # M16: also clone its own best runs next to the teacher, as level 2
+    targeted: "on"                 # M16: keep the hard-spot practice next to the teacher, as level 2
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
     speed: false
     warm_start_until: 52550000
+    # M14: more practice at the hard spots (183 M race: 41 of 128 runs stuck at the first ledge, 12 fell out
+    # of the room with dissolving platforms, about 9 stuck after a vine fall). Was: 0.05, 0.25, 4 batches, 0.12
+    hard_spot: 0.15
+    own_hard_spot: 0.35
+    interleave_batches: 4          # M14c (190 M): 6 -> 4, the value before M14 (brake 31% for an hour after M14b). M14b: 8 -> 6
+    hazard_threshold: 0.07         # also marks the vine stretch (failure rates 0.07 to 0.09)
     level:
       save_state: l3_start_dk_partner
       main_map: 0x09
@@ -42,13 +54,31 @@ levels:
       fall_fails_room: true
       room_fall_ends_run: true
     route: {archive_run: goexplore_l3_002, max_archive_starts: 4000}     # 2935 frames
+  - name: l4                       # level 4, masts and ropes of a ship: a climb, with Expresso in a bonus room
+    # M17 (228 M, 12 Dec, user): level 4 joins at a low rate. It starts with the reverse curriculum
+    # (backwards practice from the exit). Before: level 4 only when level 3 holds 65% (user rule, 11 Dec).
+    envs: 2
+    speed: false
+    warm_start_until: 228300012    # clone the whole route for the first 300 k steps after it joins (as levels 2 and 3)
+    level:
+      save_state: l4_start_dk_partner
+      main_map: 0x0B
+      bonus_maps: {0x2F: 0, 0x23: 1}
+      fall_fails_room: true
+      room_fall_ends_run: true
+    # Waypoints of 32 px as on the other levels. The archive has 16 px cells, so its states cannot be
+    # matched with them: no archive starts.
+    route: {archive_run: goexplore_l4_005, max_archive_starts: 0}        # 8189 frames
 
 target: {all_rooms: true, all_letters: true}
 
 env:
   frame_skip: 4                  # speed stage later: 2
   stack: 4
-  no_progress_frames: 300
+  no_progress_frames: 600        # M14: 10 s (was 5 s). With exploration after 2 s, a stuck run has time to try something else
+  explore_after_frames: 120      # M14: after 2 s without a new waypoint, random actions (training only; short waits for an enemy stay free)
+  explore_probability: 0.1       # M14b (186.5 M): 0.2 -> 0.1. Level 1 fell from about 86% to 80% over four tests, brake in 47% of rounds
+  explore_hold: 4                # steps (16 frames) per random action: long enough for a jump
   max_steps: 3000                # reference: about 735 steps from the level start
   start_delay_max: 30
   mid_start_delay_max: 8          # no-op frames before route/archive starts (no exact demo copies)
@@ -92,8 +122,9 @@ bc:
   hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY.md 4)
 # The agent's own 100% finishes (recorded by the workers): extra cloning data, and SIL.
 # Step A (30.75 M): clone from them too (26.6% -> 42.6% rolling 100% rate). Step B (32.5 M): SIL on top.
-own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000}
-sil: {enabled: true, batches: 4, batch_size: 128, weight: 0.1, value_weight: 0.01}
+own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000, keep: mixed}   # from the next resume (user, 12 Dec): half the newest finishes at any speed, half the fastest; on the level 3 specialist (S1b) the tests went from 48-66% to 66-69%. M15d (209 M): fastest only
+sil: {enabled: true, batches: 8, batch_size: 128, weight: 0.1, value_weight: 0.01}   # M15c (209 M): 4 -> 8, the best own runs more often (user)
+imitate_every_update: true       # M15c (209 M): levels 2 and 3 both clone at every update (no turns), so level 3 keeps its share
 # S2b: clone the fastest of the agent's own passes (S8: the fastest 10%, was 25%; S10: weight 1.0, was 0.3). No route samples (own_share 1.0): with
 # half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).
 pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, window: 8,
@@ -101,8 +132,8 @@ pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, 
 eval: {interval: 500000, stochastic: 32, deterministic: 1, envs: 2}   # envs: eval workers per level. 32 runs on 2 workers since 130 M (light workers: 126 MB each)
 
 ppo:
-  n_envs: 32                     # 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
-  total_steps: 200000000
+  n_envs: 32                     # 4 + 10 + 18 since 208 M (M15); 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
+  total_steps: 300000000
   learning_rate: 0.00007        # M13: 7e-5 from 149 M (brake in 95% of rounds after level 3 came back); S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
   n_steps: 128
   batch_size: 256

@@ -1,15 +1,23 @@
 """Buffer of the agent's own 100% finishes (cloning data and self-imitation learning).
 
 The workers send whole episodes (RouteEnv.pop_successes) with packed screens (screen_pack). The
-buffer keeps the newest `max_samples` steps (oldest episodes dropped first) and unpacks only the
-samples of a batch. zlib screens took 15% of the trainer process on ppo_multi_002 (about 0.24 ms
+buffer keeps at most `max_samples` steps and unpacks only the samples of a batch. When it is full,
+keep="newest" drops the oldest episode; keep="fastest" drops the slowest one (by `pace_of`: lower
+is faster), so the cloning and SIL examples are the fastest finishes so far (user, 11 Dec 2026).
+keep="mixed" splits the buffer in two halves (user, 12 Dec 2026, level 3 specialist): the
+recent half holds the newest finishes at any speed (what the policy does when it succeeds, also
+the slower and safer moves at the hard spots), and the fast half the fastest finishes. A new
+finish enters the recent half; the oldest finish that leaves it moves to the fast half, where the
+slowest one goes. Batches pick samples, so both halves are equally used.
+zlib screens took 15% of the trainer process on ppo_multi_002 (about 0.24 ms
 per screen, about 2000 screens per rollout for the teacher, SIL and pace cloning).
 """
 
 from __future__ import annotations
 
 from collections import deque
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Literal
 
 import numpy as np
 
@@ -17,21 +25,73 @@ from .screen_pack import unpack_screens
 
 
 class OwnRunBuffer:
-    def __init__(self, max_samples: int, screen_shape: tuple[int, ...]) -> None:
+    def __init__(
+        self,
+        max_samples: int,
+        screen_shape: tuple[int, ...],
+        keep: Literal["newest", "fastest", "mixed"] = "newest",
+        pace_of: Callable[[dict[str, Any]], float] | None = None,
+    ) -> None:
+        if keep in ("fastest", "mixed") and pace_of is None:
+            raise ValueError(f'keep="{keep}" needs pace_of')
         self.max_samples = max_samples
         self.screen_shape = screen_shape
+        self.keep = keep
+        self.pace_of = pace_of
         self.episodes: deque[dict[str, Any]] = deque()
         self.samples = 0
         self.added_episodes = 0
         self._index: tuple[np.ndarray, np.ndarray] | None = None  # (episode, step) per sample
 
     def add(self, episode: dict[str, Any]) -> None:
+        if self.pace_of is not None:
+            episode["pace"] = float(self.pace_of(episode))
         self.episodes.append(episode)
         self.samples += len(episode["actions"])
         self.added_episodes += 1
+        if self.keep == "mixed":
+            self._add_mixed(episode)
+            self._index = None
+            return
         while self.samples > self.max_samples and len(self.episodes) > 1:
-            self.samples -= len(self.episodes.popleft()["actions"])
+            if self.keep == "fastest":
+                # The slowest goes; on a tie the oldest (max returns the first).
+                slowest = max(range(len(self.episodes)), key=lambda i: self.episodes[i]["pace"])
+                removed = self.episodes[slowest]
+                del self.episodes[slowest]
+            else:
+                removed = self.episodes.popleft()
+            self.samples -= len(removed["actions"])
         self._index = None
+
+    def _add_mixed(self, episode: dict[str, Any]) -> None:
+        episode["half"] = "recent"
+        half = self.max_samples // 2
+
+        def size(name: str) -> int:
+            return sum(len(e["actions"]) for e in self.episodes if e["half"] == name)
+
+        # The oldest recent finishes move to the fast half (the newest one always stays).
+        while size("recent") > half and sum(e["half"] == "recent" for e in self.episodes) > 1:
+            next(e for e in self.episodes if e["half"] == "recent")["half"] = "fast"
+        # The fast half keeps its fastest finishes.
+        while size("fast") > half:
+            fast = [i for i, e in enumerate(self.episodes) if e["half"] == "fast"]
+            slowest = max(fast, key=lambda i: self.episodes[i]["pace"])
+            self.samples -= len(self.episodes[slowest]["actions"])
+            del self.episodes[slowest]
+
+    def half_sizes(self) -> dict[str, int]:
+        """Samples per half (keep="mixed"; empty otherwise)."""
+        sizes: dict[str, int] = {}
+        for e in self.episodes:
+            if "half" in e:
+                sizes[e["half"]] = sizes.get(e["half"], 0) + len(e["actions"])
+        return sizes
+
+    def paces(self) -> np.ndarray:
+        """Pace of every kept episode (empty without pace_of)."""
+        return np.array([e["pace"] for e in self.episodes if "pace" in e], np.float64)
 
     def __len__(self) -> int:
         return self.samples

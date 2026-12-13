@@ -66,6 +66,14 @@ class LevelTask(StrictModel):
     # Replaces bc.hazard_threshold for this level. On ppo_multi_002 the mark 0.12 brought back the
     # practice on level 2 (no spot above 0.2), but level 3 fell from 8% to 0 to 3% at 100%.
     hazard_threshold: float | None = Field(default=None, gt=0, lt=1)
+    # More practice at this level's hard spots: replace starts.hard_spot, starts.own_hard_spot and
+    # bc.interleave_batches (cloning near the hard spots) for this level only.
+    hard_spot: float | None = Field(default=None, ge=0, le=1)
+    own_hard_spot: float | None = Field(default=None, ge=0, le=1)
+    interleave_batches: int | None = Field(default=None, ge=0)
+    # Cloning from the own best runs (SIL, interleaved cloning near the hard spots). Default (None):
+    # only levels without a teacher. True: also a level with a teacher (M15c, level 2).
+    imitate: bool | None = None
 
 
 class TargetConfig(StrictModel):
@@ -99,6 +107,16 @@ class RouteEnvSettings(StrictModel):
     # the last jump: on level 3, 10 of 11 failed runs ran off a treetop with A held
     # (ppo_multi_002 at 57.25 M). Older checkpoints are widened on a resume (widen.py).
     button_inputs: bool = False
+    # Exploration when stuck (user idea, M14): after explore_after_frames without a new waypoint,
+    # each step a random action replaces the policy's action with explore_probability, held for
+    # explore_hold steps. Training only (evals and races never explore). The trainer stores the
+    # played action (use_executed_actions), so PPO learns from what really happened. Added because
+    # on level 3 (ppo_multi_002 at 183 M) 41 of 128 race runs held "run right" (99% of their
+    # actions) against a low ledge until the stall stop, and never tried a jump.
+    # None: off. 120 frames (2 s): a short wait, e.g. for an enemy, is not stuck.
+    explore_after_frames: int | None = Field(default=None, ge=1)
+    explore_probability: float = Field(default=0.2, ge=0, le=1)
+    explore_hold: int = Field(default=4, ge=1)
 
 
 class RewardSettings(StrictModel):
@@ -230,7 +248,14 @@ class OwnRunSettings(StrictModel):
     # weighting as the demo samples. own_share: share of each cloning batch from own finishes.
     clone: bool = False
     own_share: float = Field(default=0.5, ge=0, le=1)
-    buffer_samples: int = Field(default=40_000, ge=1000)  # newest samples kept (FIFO)
+    buffer_samples: int = Field(default=40_000, ge=1000)
+    # Which finishes stay when the buffer is full. "newest": FIFO. "fastest": the slowest goes, by
+    # pace = frames of the run / frames of the reference route over the same stretch (practice runs
+    # start partway, so their length alone says nothing). User, 11 Dec 2026: always teach from the
+    # fastest runs, not only in the speed stage. Default since 11 Dec 2026 (M15d on ppo_multi_002).
+    # "mixed" (user, 12 Dec 2026, level 3 specialist, where reliability is the goal): half the
+    # newest finishes at any speed, half the fastest (OwnRunBuffer).
+    keep: Literal["newest", "fastest", "mixed"] = "fastest"
 
 
 class SILSettings(StrictModel):
@@ -294,6 +319,10 @@ class RoutePPOConfig(StrictModel):
     own_runs: OwnRunSettings = OwnRunSettings()
     sil: SILSettings = SILSettings()
     pace: PaceSettings = PaceSettings()
+    # Multi-level runs: False (default) = the imitating levels take turns, one per PPO update, so
+    # the cloning per update stays as tuned for one level. True = each imitating level clones at
+    # every update (more cloning, more KL brake).
+    imitate_every_update: bool = False
     eval: EvalSettings = EvalSettings()
     network: NetworkSettings = NetworkSettings()
     ppo: PPOSettings = PPOSettings(n_envs=14, gamma=0.995)
@@ -333,10 +362,19 @@ class RoutePPOConfig(StrictModel):
             starts["targeted"] = self.starts.targeted.model_copy(update={"mode": task.targeted})
         if task.learned:
             starts["targeted"] = self.starts.targeted.model_copy(update={"mode": "off"})
+        if task.hard_spot is not None:
+            starts["hard_spot"] = task.hard_spot
+        if task.own_hard_spot is not None:
+            starts["own_hard_spot"] = task.own_hard_spot
         if starts:
             update["starts"] = self.starts.model_copy(update=starts)
+        bc: dict[str, Any] = {}
         if task.hazard_threshold is not None:
-            update["bc"] = self.bc.model_copy(update={"hazard_threshold": task.hazard_threshold})
+            bc["hazard_threshold"] = task.hazard_threshold
+        if task.interleave_batches is not None:
+            bc["interleave_batches"] = task.interleave_batches
+        if bc:
+            update["bc"] = self.bc.model_copy(update=bc)
         return self.model_copy(update=update)
 
     def without_input_delay(self) -> RoutePPOConfig:

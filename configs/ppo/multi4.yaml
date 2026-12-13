@@ -101,7 +101,7 @@ bc:
   hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY.md 4)
 # The agent's own 100% finishes (recorded by the workers): extra cloning data, and SIL.
 # Step A (30.75 M): clone from them too (26.6% -> 42.6% rolling 100% rate). Step B (32.5 M): SIL on top.
-own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000}
+own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000, keep: mixed}   # half the newest finishes at any speed, half the fastest (user, 12 Dec 2026; as multi.yaml)
 sil: {enabled: true, batches: 4, batch_size: 128, weight: 0.1, value_weight: 0.01}
 # S2b: clone the fastest of the agent's own passes (S8: the fastest 10%, was 25%; S10: weight 1.0, was 0.3). No route samples (own_share 1.0): with
 # half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).

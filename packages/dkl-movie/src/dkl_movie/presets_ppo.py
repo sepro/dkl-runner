@@ -7,8 +7,9 @@ not finish are grey. The camera follows the fastest 100% run (both bonus rooms a
 letters) into the bonus room panels. When no run reaches 100%, colour = share of the route, and the
 camera follows the furthest run.
 
-With `uv run dkl-ppo-race-scene <race>` first, the movie also shows the enemies, barrels and
-platforms around the fastest run (that run is played again in the emulator to record them).
+dkl-ppo-race records the scene of the fastest run (or `uv run dkl-ppo-race-scene <race>`),
+so the movie also shows the enemies, barrels and platforms around the fastest run (that run is
+played again in the emulator to record them).
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ def race_movie(
     root = data_root(probe.data)
     # Enemies, barrels and platforms of one run (dkl-ppo-race-scene), when recorded.
     objects = load_scene_objects(root / "runs" / experiment, load_scene(root, probe.data).offsets())
+    if objects is None:
+        print(f"no scene/ in {experiment}: no enemies or objects (run dkl-ppo-race-scene first)")
     finished = sum(r.attributes.get("finish_seconds") is not None for r in runs)
     if complete:
         target = min(complete, key=lambda r: float(r.attributes.get("finish_seconds") or 1e9))

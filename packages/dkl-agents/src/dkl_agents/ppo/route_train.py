@@ -519,6 +519,32 @@ def latest_checkpoint(folder: Path) -> Path | None:
     return checkpoints[-1] if checkpoints else None
 
 
+def use_executed_actions(rollout: dict[str, Any], policy: Any) -> int:
+    """Store the action a worker really played when it explored (RouteEnvSettings.explore_*).
+
+    `rollout`: the locals of OnPolicyAlgorithm.collect_rollouts at the callback, before the step
+    goes into the rollout buffer. The played action replaces the sampled one in place, with its
+    log-probability under the policy, so the PPO update sees the action that earned the reward.
+    Returns the number of replaced actions.
+    """
+    import torch
+
+    infos = rollout["infos"]
+    changed = [i for i, info in enumerate(infos) if "executed_action" in info]
+    if not changed:
+        return 0
+    actions, log_probs = rollout["actions"], rollout["log_probs"]
+    for i in changed:
+        actions[i] = infos[i]["executed_action"]
+    with torch.no_grad():
+        distribution = policy.get_distribution(rollout["obs_tensor"])
+        played = torch.as_tensor(np.asarray(actions).reshape(-1), device=log_probs.device)
+        new = distribution.log_prob(played)
+    for i in changed:
+        log_probs[i] = new[i]
+    return len(changed)
+
+
 class ScopedLogger:
     """Puts a level's charts in their own group: "ff/eval/target_rate"."""
 
@@ -542,8 +568,11 @@ class LevelTrainer:
         learned: bool = False,
         teacher: TeacherSettings | None = None,
         warm_start_until: int = 0,
+        imitate: bool | None = None,
     ) -> None:
         self.config = config
+        # Clones from its own best runs: by default only a level without a teacher.
+        self.imitates = teacher is None if imitate is None else imitate
         self.name = config.level_name
         self.workers = workers
         self.folder = paths.run_dir(config.experiment_id)
@@ -607,6 +636,15 @@ class LevelTrainer:
     def label(self) -> str:
         return f"{self.name}: " if self.name else ""
 
+    def pace_of(self, episode: dict[str, Any]) -> float:
+        """Frames of a 100% finish / reference frames from its first waypoint to the finish
+        (lower = faster). A finish ends at the route end (reference_frames[-1])."""
+        first = int(episode["waypoints"][0]) if len(episode["waypoints"]) else 0
+        first = min(max(first, 0), len(self.reference_frames) - 1)
+        span = float(self.reference_frames[-1] - self.reference_frames[first])
+        frames = len(episode["actions"]) * self.config.env.frame_skip
+        return frames / max(span, 60.0)  # short stretches (< 1 s) would give noisy paces
+
     def state(self) -> dict[str, Any]:
         return {
             "frontier": self.curriculum.frontier,
@@ -629,7 +667,12 @@ class LevelTrainer:
             print(f"{self.label()}targeted practice: hard spots from level-start runs")
         if config.own_runs.clone or config.sil.enabled or config.pace.enabled:
             screen_shape = venv.observation_space["screen"].shape
-            self.own_buffer = OwnRunBuffer(config.own_runs.buffer_samples, tuple(screen_shape))
+            self.own_buffer = OwnRunBuffer(
+                config.own_runs.buffer_samples,
+                tuple(screen_shape),
+                config.own_runs.keep,
+                self.pace_of,
+            )
         # "is not None": the buffer has __len__, so an empty one is falsy (SIL never ran,
         # 32.5-38.25 M).
         if config.sil.enabled and self.own_buffer is not None:
@@ -689,6 +732,12 @@ class LevelTrainer:
             logger.record("own_runs/added", added)
             logger.record("own_runs/episodes", len(self.own_buffer.episodes))
             logger.record("own_runs/samples", len(self.own_buffer))
+            for half, size in self.own_buffer.half_sizes().items():
+                logger.record(f"own_runs/{half}_samples", size)
+            paces = self.own_buffer.paces()
+            if len(paces):
+                logger.record("own_runs/pace_mean", float(paces.mean()))
+                logger.record("own_runs/pace_max", float(paces.max()))
         self.hazard.first = 0 if self.curriculum_done else self.curriculum.frontier
         self.arrival.first = self.hazard.first
         hard = self.hazard.hard()
@@ -778,6 +827,7 @@ def level_trainers(config: RoutePPOConfig, saved: dict[str, Any]) -> list[LevelT
                 task.learned,
                 task.teacher,
                 task.warm_start_until,
+                task.imitate,
             )
         )
         first += task.envs
@@ -909,12 +959,14 @@ def main() -> None:
             self.started = time.time()
             self.start_steps = model.num_timesteps
             self.rollouts = 0
-            # A level with a teacher is learned and protected: the cloning turns go to the others.
-            self.imitating = [t for t in trainers if t.teacher_settings is None] or trainers
+            # A level with a teacher is learned and protected: by default the cloning turns go to
+            # the others (LevelTask.imitate changes this per level).
+            self.imitating = [t for t in trainers if t.imitates] or trainers
             self.updates_seen = model._n_updates  # epochs done: fewer than n_epochs = a brake
             self.brakes = 0
 
         def _on_step(self) -> bool:
+            use_executed_actions(self.locals, model.policy)
             finished = zip(self.locals["dones"], self.locals["infos"], strict=True)
             for worker, (done, info) in enumerate(finished):
                 if done and "route" in info:
@@ -931,13 +983,16 @@ def main() -> None:
         def _on_rollout_end(self) -> None:
             # Runs before the PPO update of this rollout (OnPolicyAlgorithm.learn). The levels take
             # turns with the cloning updates: their number per PPO update stays as it was tuned.
-            turn = self.imitating[self.rollouts % len(self.imitating)]
+            if config.imitate_every_update:
+                turns = self.imitating
+            else:
+                turns = [self.imitating[self.rollouts % len(self.imitating)]]
             for trainer in trainers:
                 trainer.rollout_end(
                     self.num_timesteps,
                     self.training_env,
                     ScopedLogger(self.logger, trainer.name),
-                    imitate=trainer is turn,
+                    imitate=trainer in turns,
                 )
             self._count_brake()
             self.rollouts += 1

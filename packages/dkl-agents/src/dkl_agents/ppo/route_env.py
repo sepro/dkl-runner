@@ -518,6 +518,8 @@ class RouteEnv(DKLEnv):
         self._own_states: deque[tuple[StartInfo, bytes]] = deque(maxlen=config.starts.own_buffer)
         self._captured = False
         self._capture_offset = 1
+        self._explore_action = 0
+        self._explore_left = 0  # steps the current random action is still held
         # Own 100% finishes for cloning and SIL (OwnRunSettings, SILSettings): the steps of the
         # current episode, and finished 100% episodes waiting for the trainer (pop_successes).
         self._record_runs = not eval_mode and (
@@ -595,6 +597,7 @@ class RouteEnv(DKLEnv):
             # The delay frames are level frames too (the reference arrival times count them).
             start = replace(start, frames=start.frames + delay)
         self.tracker.prepare(start)
+        self._explore_left = 0
         observation, info = super().reset(options=options)
         self._episode = []
         self._last_observation = observation
@@ -602,13 +605,31 @@ class RouteEnv(DKLEnv):
 
     def step(self, action: int) -> tuple[Any, float, bool, bool, dict[str, Any]]:
         waypoint = self.tracker.waypoint  # at the observation the policy acted on
-        result = self._play(int(action))
+        played = self._explore(int(action))
+        result = self._play(played)
+        if played != action:
+            result[4]["executed_action"] = played  # the trainer stores this action (see M14)
         if not self.eval_mode and not self.done:
             self._capture_own_state()
         if self._record_runs:
-            self._record_step(int(action), waypoint, float(result[1]))
+            self._record_step(played, waypoint, float(result[1]))
             self._last_observation = result[0]
         return result
+
+    def _explore(self, action: int) -> int:
+        """The action to play: a held random one while stuck (RouteEnvSettings.explore_*)."""
+        settings = self.route_config.env
+        if self.eval_mode or settings.explore_after_frames is None:
+            return action
+        if self._explore_left > 0:
+            self._explore_left -= 1
+            return self._explore_action
+        stuck = self.state.frame - self.tracker.last_progress_frame >= settings.explore_after_frames
+        if stuck and self.np_random.random() < settings.explore_probability:
+            self._explore_action = int(self.np_random.integers(len(self.action_set)))
+            self._explore_left = settings.explore_hold - 1
+            return self._explore_action
+        return action
 
     def _play(self, action: int) -> tuple[Any, float, bool, bool, dict[str, Any]]:
         """One env step; a change of action can come some frames late (input_delay_*)."""

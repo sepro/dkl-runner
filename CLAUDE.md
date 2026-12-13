@@ -55,7 +55,7 @@ uv run tensorboard --logdir data/runs --port 6006 --bind_all   # live training c
 uv run dkl-ppo-race configs/ppo/jj_route.yaml --runs 256   # 256 runs of the latest checkpoint -> <id>_race_<N>M
 uv run dkl-ppo-race-movie ppo_route_jj_002_race_30M       # race movie: colour = finish time, follows the fastest 100% run
 uv run dkl-ppo-race configs/ppo/multi.yaml --level ff --runs 100   # one level of the multi-level run
-uv run dkl-ppo-race-scene ppo_multi_002_ff_race_149M      # replay the fastest run: its enemies and objects appear in the race movie
+uv run dkl-ppo-race-scene ppo_multi_002_ff_race_149M      # objects around one run (dkl-ppo-race does this for the fastest run)
 uv run dkl-ppo-records --movie                         # speed records over the training -> record list and race movie with standings
 uv run pytest            # tests; ROM tests skip when data/rom/dkl.gb is missing
 uv run ruff check --fix && uv run ruff format
@@ -75,6 +75,70 @@ Add new commands as `[project.scripts]` in the package that owns them, then run 
 - **Package boundaries:** `dkl-core` must not import `dkl-agents` or `dkl-movie`. `dkl-movie` must not need PyBoy or torch.
 - **Determinism matters:** the same save state plus the same inputs must give the same result. Do not add randomness without a seed.
 - Training never runs inside a notebook. Notebooks (marimo, `.py` files) are for analysis and live views.
+
+## Hourly training updates
+
+When training runs, the user wants a status report and a dashboard update every hour.
+The helper scripts are local only (under `data/`, not in git).
+
+- **Start or resume:** `bash data/session_files/2026-12-10/scripts/multi.sh` in the background. It resumes
+  from the latest checkpoint and restarts the trainer after a crash. Stop with `stop.sh` (same folder, in the
+  foreground); it writes `data/runs/ppo_multi_002/STOP`. To stop "after the next checkpoint", wait for the
+  `step <N>  evals took` line in `train.log`, then run `stop.sh`, and cancel the hourly job.
+- **Schedule:** CronCreate, recurring, every half hour at minutes 13 and 43 (user, 12 Dec 2026; before: hourly).
+  The job lives only in the Claude session. Make it again in each new session. Its prompt: follow this section.
+- **Dashboard:** https://claude.ai/artifact/EsEFBosLfKhCNLgsbd9X5q ("DKL training progress", dashboard type).
+  Write it with the `ArtifactData` tool only. Before you change the page (`files/index.html`), read the type's
+  `artifact-type/reference/one-writer.md`.
+
+Each update:
+
+1. Check the trainer: `pgrep -fc "dkl-train-ppo-rout[e]"` and `tail data/runs/ppo_multi_002/train.log`.
+   If it stopped and the `STOP` file does not exist, restart it with `multi.sh`.
+2. In `data/session_files/2026-12-11/board`, run `python3 latest4.py` (one row per level from the last four
+   tests; level 4 too since 228 M, with `covered_pct`: the share of the route its backwards practice reaches) and `python3 rates.py` (writes `docs/rates.json`).
+3. Write one `ArtifactData` batch, with `if_version` from a read: update `data/race/rateblocks/all` from
+   `docs/rates.json`; set the three `data/race/levels` rows from `latest4.py`; update `data/race/status/now`
+   (`note`: steps, time in GMT+1, last-four-test rates, fastest full run per level and its change, anything
+   notable; `updated`: ISO time in UTC). Then read `data/users/me/check` and `runs`. If the page failed, fix it.
+4. Report to the user in 2 to 4 lines: the current time (GMT+1), steps, the full-run rate per level, the fastest
+   full run per level (last four tests and all time, from `best_target_frames / 60` in `eval.jsonl`), and the
+   level floors (level 1 above 80%, level 2 above 65% over four tests; act at once if one is below).
+   Level 4 (2 games since 228 M): its backwards practice (`covered_pct`, frontier) and furthest run.
+   Keep the levels in order (1, 2, 3, 4) everywhere in the report, in tables and in notes (user, 12 Dec).
+   Give the combined score too: the harmonic mean of the four-test full-run rates of levels 1 to 3 (the
+   dashboard computes it). It is for information only; no decision uses it yet (user, 12 Dec).
+   End with the time of the next update (from CronList, in GMT+1) and the dashboard link.
+
+### Level 3 specialist (12 Dec 2026, done)
+
+The specialist ran from 226.5 to 238 M (49.2% to 62 to 68% over four tests; goal 75% not reached). At 238 M
+the user stopped it: its best checkpoint (256-run races) became the frozen level 3 teacher of the generalist,
+which resumed with most games on level 3. Use the steps below only if the specialist runs again.
+
+The generalist `ppo_multi_002` was paused at 226.5 M. The specialist `ppo_l3_spec_001`
+(`configs/ppo/l3_specialist.yaml`) trains on level 3 only, from that checkpoint. Goal: 75% full runs over
+four tests (64 runs per test). Then stop it at a checkpoint, set it as the frozen level 3 `teacher:` in
+`multi.yaml`, and resume the generalist for a few million steps to see what the teacher does to it.
+Ask the user before that switch.
+
+- **Scripts** (`data/session_files/2026-12-12/scripts`): `spec.sh` (start or resume, background),
+  `spec_stop.sh` (stop, foreground; writes `data/runs/ppo_l3_spec_001/STOP`). `spec_setup.sh` made the run folder.
+- **Dashboard:** https://claude.ai/artifact/VpuSa5QqkPcNwqj7YbadmX ("Level 3 specialist"). Rows:
+  `data/spec/tests` (one per test; grey `generalist` rows from 216 M are the start). Note: `data/spec/status/now`.
+
+Each update while the specialist runs (instead of the steps above):
+
+1. Check the trainer (`tail data/runs/ppo_l3_spec_001/train.log`). If it stopped and `STOP` does not exist,
+   restart it with `spec.sh`.
+2. In `data/session_files/2026-12-11/board`, run `python3 spec.py --mark`. It prints the new test rows as
+   batch writes and records them in `spec_sent.json`.
+3. Write one `ArtifactData` batch to the specialist dashboard: those rows, and an update of
+   `data/spec/status/now` (`note`: steps, time in GMT+1, four-test full-run rate against the 75% goal, average
+   distance, fastest full run and its change; `updated`: ISO UTC). Read `check` and `runs`; fix the page if it failed.
+4. Report in 2 to 4 lines: time (GMT+1), steps, four-test full-run rate and distance (against the 75% goal and
+   the generalist's start: 49.2% full runs, 69.4% distance over its last four tests to 226.5 M), fastest full run (four tests and all time). When the goal is
+   reached, say so at once. End with the next update time and the specialist dashboard link.
 
 ## Code style
 

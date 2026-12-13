@@ -163,9 +163,9 @@ Hint dropout: some training runs get no hints for the full run. One input shows 
 
 | Step | Work | Start condition |
 |---|---|---|
-| 1 | Train levels 2 and 3, then 4, one by one | The previous level is reliable |
+| 1 | Train levels 2 and 3, then 4, one by one | The previous level is reliable. Level 4: level 3 at 65% or more in four tests in sequence (user, 11 Dec 2026) |
 | 2 | Measure the agent without hints | A reliable level 2 or 3 |
-| 3 | Hint dropout | Levels 2 and 3 are reliable, and level 4 is not disturbed |
+| 3 | Hint dropout (experimental, on hold: user, 11 Dec 2026) | Levels 2 and 3 are at 65% or more in four tests in sequence, and level 4 is not disturbed |
 | 4 | A larger network without hints, with a teacher | Step 2 |
 | 5 | Add the other training levels | Start states of the levels |
 | 6 | 100 runs on the test level and a race movie | Step 4, and after each new level |

@@ -1,6 +1,6 @@
 """The objects around one race run, for the race movie: enemies, barrels, platforms, items.
 
-Usage:
+Usage (dkl-ppo-race already does this after every race; use it for another run or an old race):
   uv run dkl-ppo-race-scene ppo_multi_002_ff_race_148M      # the fastest 100% run
   uv run dkl-ppo-race-scene ppo_multi_002_ff_race_148M --run 17
 
@@ -92,20 +92,15 @@ def recorded_positions(race: Path, individual: int) -> dict[int, tuple[int, int,
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
-    )
-    parser.add_argument("race_id")
-    parser.add_argument("--run", type=int, help="individual id (default: the fastest 100% run)")
-    args = parser.parse_args()
-
-    race = paths.run_dir(args.race_id)
+def record_scene(race_id: str, run: int | None = None) -> dict[str, Any]:
+    """Play one run of a race again and write its objects to <race>/scene/ (see the module doc).
+    dkl-ppo-race calls this after every race, so the race movie shows the fastest run's enemies."""
+    race = paths.run_dir(race_id)
     summary = json.loads((race / "race.json").read_text())
     table = pl.read_parquet(race / "actions" / "gen_0000.parquet")
     if "actions" not in table.columns or "config" not in summary:
         raise SystemExit("this race has no actions: run dkl-ppo-race again (newer version)")
-    chosen = pick_run(table, args.run)
+    chosen = pick_run(table, run)
 
     config = RoutePPOConfig.load(Path(summary["config"])).without_input_delay()
     if summary.get("level"):
@@ -157,7 +152,17 @@ def main() -> None:
         "check": check,
     }
     (out / "scene.json").write_text(json.dumps(info, indent=1))
-    print(info)
+    return info
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("race_id")
+    parser.add_argument("--run", type=int, help="individual id (default: the fastest 100% run)")
+    args = parser.parse_args()
+    print(record_scene(args.race_id, args.run))
 
 
 if __name__ == "__main__":

@@ -114,6 +114,34 @@ def test_own_run_buffer_keeps_newest_samples():
     assert buffer.column("waypoints").shape == (20,)
 
 
+def test_own_run_buffer_keeps_the_fastest_runs():
+    from dkl_agents.ppo.own_runs import OwnRunBuffer
+    from dkl_agents.ppo.screen_pack import pack_screen
+
+    def episode(n: int, value: int) -> dict:
+        return {
+            "screens": [pack_screen(np.full((4, 5, 2), value, np.uint8))] * n,
+            "vectors": np.zeros((n, 3), np.float32),
+            "actions": np.full(n, value, np.int64),
+            "waypoints": np.arange(n),
+            "returns": np.zeros(n, np.float32),
+        }
+
+    # Pace = length here: the 12-step run is the slowest and goes, although it is not the oldest.
+    buffer = OwnRunBuffer(
+        max_samples=25, screen_shape=(4, 5, 2), keep="fastest", pace_of=lambda e: len(e["actions"])
+    )
+    for n, value in ((8, 1), (12, 2), (9, 3), (7, 4)):
+        buffer.add(episode(n, value))
+    assert sorted(int(e["actions"][0]) for e in buffer.episodes) == [1, 3, 4]
+    assert len(buffer) == 24 and sorted(buffer.paces().tolist()) == [7, 8, 9]
+    # A run slower than all kept runs does not stay.
+    buffer.add(episode(10, 5))
+    assert 5 not in {int(e["actions"][0]) for e in buffer.episodes}
+    with pytest.raises(ValueError):
+        OwnRunBuffer(25, (4, 5, 2), keep="fastest")
+
+
 def test_hazard_map_finds_the_hard_spot():
     from dkl_agents.ppo.hard_spots import HazardMap
 
@@ -389,3 +417,111 @@ def test_hazard_span_counts_losses_soon_after_a_waypoint():
         hazard.add({"start_waypoint": -1, "waypoint": end, "stop": "S03" if end < 49 else "S05"})
     assert hazard.rates()[20] == 0.3 and hazard.rates()[23] == 15 / 85
     assert hazard.hard().tolist() == [20, 21]
+
+
+def test_more_practice_per_level():
+    data = multi_data()
+    data["levels"][2] |= {"hard_spot": 0.15, "own_hard_spot": 0.35, "interleave_batches": 8}
+    multi = RoutePPOConfig.model_validate(data)
+    level_1, level_3 = multi.for_level(multi.levels[0]), multi.for_level(multi.levels[2])
+    assert level_3.starts.hard_spot == 0.15 and level_3.starts.own_hard_spot == 0.35
+    assert level_3.bc.interleave_batches == 8
+    assert level_1.starts.hard_spot == multi.starts.hard_spot
+    assert level_1.bc.interleave_batches == multi.bc.interleave_batches
+
+
+def explorer(after: int | None, probability: float, eval_mode: bool = False):
+    """A RouteEnv stand-in with the attributes RouteEnv._explore reads."""
+    from types import SimpleNamespace
+
+    settings = config().env.model_copy(
+        update={
+            "explore_after_frames": after,
+            "explore_probability": probability,
+            "explore_hold": 3,
+        }
+    )
+    return SimpleNamespace(
+        route_config=SimpleNamespace(env=settings),
+        eval_mode=eval_mode,
+        state=SimpleNamespace(frame=0),
+        tracker=SimpleNamespace(last_progress_frame=0),
+        np_random=np.random.default_rng(1),
+        action_set=EXTENDED_ACTION_SET,
+        _explore_action=0,
+        _explore_left=0,
+    )
+
+
+def test_exploration_starts_only_when_stuck_and_holds_its_action():
+    from dkl_agents.ppo.route_env import RouteEnv
+
+    env = explorer(after=120, probability=1.0)
+    env.state.frame = 119  # 1.98 s without a new waypoint: a wait, not stuck
+    assert RouteEnv._explore(env, 2) == 2  # type: ignore[arg-type]
+    env.state.frame = 120
+    first = RouteEnv._explore(env, 2)  # type: ignore[arg-type]
+    env.np_random = np.random.default_rng(99)  # the held action does not draw again
+    assert [RouteEnv._explore(env, 2) for _ in range(2)] == [first, first]  # type: ignore[arg-type]
+    assert env._explore_left == 0
+
+    for off in (explorer(None, 1.0), explorer(120, 1.0, eval_mode=True)):
+        off.state.frame = 10_000
+        assert RouteEnv._explore(off, 2) == 2  # type: ignore[arg-type]
+
+
+def test_trainer_stores_the_played_action():
+    import torch
+    from gymnasium import spaces
+    from stable_baselines3.common.policies import ActorCriticPolicy
+
+    from dkl_agents.ppo.route_train import use_executed_actions
+
+    policy = ActorCriticPolicy(spaces.Box(-1, 1, (3,)), spaces.Discrete(5), lambda _: 1e-3)
+    obs = torch.tensor([[0.1, 0.2, 0.3], [0.5, -0.4, 0.0]])
+    with torch.no_grad():
+        sampled, _, log_probs = policy(obs)
+    actions = sampled.cpu().numpy()
+    played = (int(actions[1]) + 1) % 5
+    rollout = {
+        "infos": [{}, {"executed_action": played}],
+        "actions": actions,
+        "log_probs": log_probs,
+        "obs_tensor": obs,
+    }
+    before = log_probs[0].item()
+    assert use_executed_actions(rollout, policy) == 1
+    assert actions[1] == played and log_probs[0].item() == before
+    with torch.no_grad():
+        expected = policy.get_distribution(obs).log_prob(torch.tensor([played, played]))[1]
+    assert log_probs[1].item() == pytest.approx(expected.item())
+
+
+def test_own_run_buffer_mixed_keeps_recent_and_fastest_halves():
+    from dkl_agents.ppo.own_runs import OwnRunBuffer
+    from dkl_agents.ppo.screen_pack import pack_screen
+
+    def episode(n: int, value: int) -> dict:
+        return {
+            "screens": [pack_screen(np.full((4, 5, 2), value, np.uint8))] * n,
+            "vectors": np.zeros((n, 3), np.float32),
+            "actions": np.full(n, value, np.int64),
+            "waypoints": np.arange(n),
+            "returns": np.zeros(n, np.float32),
+        }
+
+    # Pace = the value here: a high value is a slow run. Halves of 20 samples, runs of 10.
+    buffer = OwnRunBuffer(
+        max_samples=40,
+        screen_shape=(4, 5, 2),
+        keep="mixed",
+        pace_of=lambda e: float(e["actions"][0]),
+    )
+    for value in (5, 1, 9, 2, 8, 7):
+        buffer.add(episode(10, value))
+    kept = {e["half"]: [] for e in buffer.episodes}
+    for e in buffer.episodes:
+        kept[e["half"]].append(int(e["actions"][0]))
+    # The two newest stay whatever their speed (8 and 7 are slow); the fast half keeps 1 and 2.
+    assert sorted(kept["recent"]) == [7, 8] and sorted(kept["fast"]) == [1, 2]
+    assert len(buffer) == 40 and buffer.half_sizes() == {"fast": 20, "recent": 20}

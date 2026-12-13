@@ -12,6 +12,7 @@ eval. Writes data/runs/<experiment>_race_<steps>M/:
                                  target (100%: both rooms and KONG) -> colours and the camera
                                  target; seed and actions -> exact replays (dkl-ppo-race-scene)
   race.json                      summary
+  scene/                         objects around the fastest run (skip: --no-scene)
 """
 
 from __future__ import annotations
@@ -46,6 +47,11 @@ def main() -> None:
     parser.add_argument("--level", help="level of a multi-level config, e.g. ff (default: first)")
     parser.add_argument(
         "--input-delay", action="store_true", help="keep the config's random late inputs"
+    )
+    parser.add_argument(
+        "--no-scene",
+        action="store_true",
+        help="do not record the objects around the fastest run (the movie then has no enemies)",
     )
     args = parser.parse_args()
 
@@ -169,6 +175,12 @@ def main() -> None:
     }
     (out / "race.json").write_text(json.dumps(summary, indent=1))
     print(f"\n{summary}")
+
+    # The race movie shows the enemies, barrels and platforms around the fastest run.
+    if not args.no_scene:
+        from .race_scene import record_scene
+
+        print(f"scene: {record_scene(race_id)}")
 
 
 if __name__ == "__main__":
