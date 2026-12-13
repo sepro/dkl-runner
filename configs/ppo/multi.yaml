@@ -32,10 +32,12 @@ levels:
       room_fall_ends_run: true
     route: {archive_run: goexplore_ff_001, max_archive_starts: 4000}     # 3940 frames
   - name: l3                       # level 3, jungle with ropes over pits: back at 147.5 M (paused 135.5 M to 147.5 M for level 2)
-    envs: 18                       # M15 (207.5 M): 22 -> 18 (4 games to level 2). M13: most games (4 until 135.5 M, paused until 147.5 M). M16: still most games (user)
+    envs: 14                       # M18b (236 M): 16 -> 14 (ramp; levels 1-3 held: 87.5, 77.3, 70.3%). M18 (234 M): 18 -> 16, 2 games to level 4 (user: level 4 up to 8 games while the other levels hold). M15 (207.5 M): 22 -> 18. M16: still most games (user)
     # M16 (226.5 M, 12 Dec): frozen teacher from the level 3 specialist (S1), its 238 M checkpoint: 66.0% at 100%,
     # distance 75.8%, mean 46.62 s in a 256-run race (generalist at 226.5 M: 49.2% over four tests)
-    teacher: {run: ppo_l3_spec_001_teacher, checkpoint: ckpt_238000012.zip, weight: 1.0, batches: 14, batch_size: 256}
+    # M19b (243 M, 13 Dec, teacher rule): the generalist's own 243 M checkpoint replaces the specialist teacher.
+    # 256-run races: 243 M 70.7% at 100%, distance 78.9%, mean 46.63 s; specialist 238 M 66.0%, 75.8%, 46.62 s.
+    teacher: {run: ppo_multi_002_l3_teacher_243M, checkpoint: ckpt_243000012.zip, weight: 1.0, batches: 14, batch_size: 256}
     imitate: true                  # M16: also clone its own best runs next to the teacher, as level 2
     targeted: "on"                 # M16: keep the hard-spot practice next to the teacher, as level 2
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
@@ -57,9 +59,17 @@ levels:
   - name: l4                       # level 4, masts and ropes of a ship: a climb, with Expresso in a bonus room
     # M17 (228 M, 12 Dec, user): level 4 joins at a low rate. It starts with the reverse curriculum
     # (backwards practice from the exit). Before: level 4 only when level 3 holds 65% (user rule, 11 Dec).
-    envs: 2
+    envs: 6                        # M18b (236 M): 4 -> 6 (frontier 350 -> 332 with 4 games). M18 (234 M): 2 -> 4 (backwards practice stuck at waypoint 350 since 230.5 M; frontier success rate 5% -> 20%, bar 30%)
     speed: false
-    warm_start_until: 228300012    # clone the whole route for the first 300 k steps after it joins (as levels 2 and 3)
+    # M19 (240 M, 13 Dec, user): the Go-Explore route as level 4's teacher, until a PPO checkpoint passes it.
+    # A route is a fixed action list, not a policy, so it teaches by cloning: the whole route again for
+    # 1 M steps, then 12 cloning batches at hard spots (was 4), hard-spot mark 0.07 (was 0.12, as level 3).
+    # M19c (244 M, user): whole-route cloning back on, until level 4 gets a PPO teacher (50% over four tests);
+    # then set it to that step. User: some memorising is needed on these levels (KONG letters, secrets).
+    # After 241 M (hard-spot cloning only) the gain faded: average distance 4.0% -> 2.5%, furthest 12% -> 2%.
+    warm_start_until: 300000000    # M19: whole route 240 to 241 M. M17: 228.0 to 228.3 M after it joined
+    interleave_batches: 12
+    hazard_threshold: 0.07
     level:
       save_state: l4_start_dk_partner
       main_map: 0x0B

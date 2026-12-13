@@ -104,7 +104,22 @@ Each update:
 4. Report to the user in 2 to 4 lines: the current time (GMT+1), steps, the full-run rate per level, the fastest
    full run per level (last four tests and all time, from `best_target_frames / 60` in `eval.jsonl`), and the
    level floors (level 1 above 80%, level 2 above 65% over four tests; act at once if one is below).
-   Level 4 (2 games since 228 M): its backwards practice (`covered_pct`, frontier) and furthest run.
+   Level 4 (since 228 M): its backwards practice (`covered_pct`, frontier) and furthest run.
+   Level 4 ramp (M18, user, 13 Dec): 4 games from 234 M. Every 2 M steps (236 M, 238 M), if levels 1 to 3 hold
+   (level 1 four-test rate at least 83%, level 2 at least 68%, level 3 at least 55%), give level 4 two more games
+   from level 3, up to 8. If a level slips, stop the ramp and tell the user. Each change: stop at a checkpoint
+   (after its tests), edit `multi.yaml`, restart with `multi.sh`.
+   The curriculum threshold stays at 0.3 (user, 13 Dec): no automatic lowering when level 4 is stuck.
+   Teacher replacement (M19, user, 13 Dec; replaces the 10 Dec race rule). Check at every update, per level:
+   - Levels 1 to 3: when the four-test full-run rate is above the teacher's bar, race the checkpoint of the
+     last of those four tests (`dkl-ppo-race configs/ppo/multi.yaml --level <l> --runs 256 --checkpoint ...`).
+     If the race rate is at least the bar too, it becomes the teacher: copy it to
+     `data/runs/ppo_multi_002_<l>_teacher_<steps>/checkpoints/`, set `teacher:` in `multi.yaml`, stop at a
+     checkpoint, restart. The race rate is the new bar. Bars now (256-run races): level 1 92.2%
+     (`ppo_route_jj_s11` 51.25 M), level 2 73.4% (147.5 M), level 3 70.7% (`ppo_multi_002_l3_teacher_243M`, the generalist's own 243 M checkpoint, since 13 Dec).
+   - Level 4: its teacher is the Go-Explore route (cloning, M19). When its four-test full-run rate reaches
+     50% (SPEC "reliable"), race and freeze that checkpoint as its PPO teacher, as above, set
+     `interleave_batches` back to 4 and `warm_start_until` to that step (whole-route cloning is on until then). Report each swap to the user with the numbers.
    Keep the levels in order (1, 2, 3, 4) everywhere in the report, in tables and in notes (user, 12 Dec).
    Give the combined score too: the harmonic mean of the four-test full-run rates of levels 1 to 3 (the
    dashboard computes it). It is for information only; no decision uses it yet (user, 12 Dec).

@@ -142,7 +142,7 @@ Run folder: `data/runs/<experiment_id>/` with `config.yaml`, `run.json`, `episod
 | No. | Level | Use |
 |---|---|---|
 | 1 to 3 | Jungle Jaunt, Freezing Fun, Simian Swing | Training |
-| 4 | Deck Trek | Training (`configs/ppo/multi4.yaml`) |
+| 4 | Deck Trek | Training (`configs/ppo/multi.yaml`, from 228 M) |
 | 5 to 7 | Rope Ravine, Tire Trail, Riggin' Rumble | Training |
 | 8 | Congo Carnage | **Test level** |
 | 9 | Arctic Barrel Arsenal | Training |
@@ -163,7 +163,7 @@ Hint dropout: some training runs get no hints for the full run. One input shows 
 
 | Step | Work | Start condition |
 |---|---|---|
-| 1 | Train levels 2 and 3, then 4, one by one | The previous level is reliable. Level 4: level 3 at 65% or more in four tests in sequence (user, 11 Dec 2026) |
+| 1 | Train levels 2 and 3, then 4, one by one | The previous level is reliable. Level 4: level 3 at 65% or more in four tests in sequence (user, 11 Dec 2026). The user set this aside on 12 Dec 2026: level 4 joined at 228 M with level 3 at 59% |
 | 2 | Measure the agent without hints | A reliable level 2 or 3 |
 | 3 | Hint dropout (experimental, on hold: user, 11 Dec 2026) | Levels 2 and 3 are at 65% or more in four tests in sequence, and level 4 is not disturbed |
 | 4 | A larger network without hints, with a teacher | Step 2 |
@@ -175,6 +175,20 @@ Hint dropout: some training runs get no hints for the full run. One input shows 
 | Reliable | 50% or more of the level-start runs reach 100% in four tests in sequence (48 of 96 runs) |
 | Success on the test level | The part of 100 runs that reaches the exit. Rooms and letters are not necessary. |
 | Distance | The part of the level width that a run reaches |
+
+### 9.4 Ideas for later
+
+Mirrored levels (user, 13 Dec 2026). Not started.
+
+1. Make a mirrored copy of each training level with a wrapper around the environment. The game runs as usual.
+2. The wrapper flips the screen from left to right. It swaps left and right in the actions. It changes the sign of the horizontal inputs (route offsets, speed, facing direction).
+3. Thus the agent plays the real level, but it sees a level that goes to the left. Each training level gives a second level that the agent can play.
+4. Reason: levels 1 to 3 go to the right. Of the route steps, 1 to 2% go to the left. Level 4 has 24% steps to the left and 37% steps up. An unseen level can also go to the left.
+5. Before you use it, do these checks:
+   - The physics of the game must be the same in the two directions (speed, jumps, rolls).
+   - The camera can show more space in front of the player than behind. Compare a mirrored right walk with a real left walk.
+   - The status bar and text also flip. Mask them or accept them.
+6. Start after level 4 can play its route. Start with a small part of the level 1 games. Measure levels 1 to 4 and the test level without training on it (rule 9.1).
 
 ## 10. Movies (`dkl_movie`)
 
