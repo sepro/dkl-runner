@@ -2,6 +2,8 @@
 
 The screen is already half size (space-to-depth), so the first layer is 4 x 4 with stride 2
 instead of the Nature CNN's 8 x 8 with stride 4. The other layers follow the Nature CNN.
+`channels` sets the width of the three convolutions (default: the Nature CNN's 32, 64, 64); the
+capacity test (capacity.py) compares wider ones.
 """
 
 from __future__ import annotations
@@ -14,17 +16,22 @@ from torch import nn
 
 class RouteExtractor(BaseFeaturesExtractor):
     def __init__(
-        self, observation_space: gym.spaces.Dict, cnn_features: int = 512, vector_features: int = 64
+        self,
+        observation_space: gym.spaces.Dict,
+        cnn_features: int = 512,
+        vector_features: int = 64,
+        channels: tuple[int, int, int] = (32, 64, 64),
     ) -> None:
         super().__init__(observation_space, features_dim=cnn_features + vector_features)
         screen = observation_space["screen"]  # (C, H, W) after SB3's VecTransposeImage
         assert screen.shape is not None
+        c1, c2, c3 = channels
         self.cnn = nn.Sequential(
-            nn.Conv2d(screen.shape[0], 32, kernel_size=4, stride=2),
+            nn.Conv2d(screen.shape[0], c1, kernel_size=4, stride=2),
             nn.ReLU(),
-            nn.Conv2d(32, 64, kernel_size=4, stride=2),
+            nn.Conv2d(c1, c2, kernel_size=4, stride=2),
             nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3, stride=1),
+            nn.Conv2d(c2, c3, kernel_size=3, stride=1),
             nn.ReLU(),
             nn.Flatten(),
         )

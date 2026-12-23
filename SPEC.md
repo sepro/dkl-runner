@@ -64,6 +64,9 @@ The env reads the state after each step. One true condition stops the run.
 | S11 | Exploration budget used (Go-Explore) | Budget |
 | S12 | Return from a map that has no bonus bit yet (discover mode) | Stop |
 | S13 | Fall out of a bonus room (`room_fall_ends_run`) | Fail: room |
+| S15 | A bounce on a named object type (`no_bounce_on`; Go-Explore) | Fail |
+| S16 | The Kong stands more than `max_descent` px below its highest place (Go-Explore and route PPO) | Fail |
+| S14 | The Kong enters a forbidden main-map area (`forbidden_areas`; Go-Explore and route PPO; with a bonus bit, only until that room is taken) | Fail: area |
 
 A 100% run (the target) completes every bonus room properly, collects K, O, N and G, and reaches the exit with no hit.
 
@@ -143,8 +146,10 @@ Run folder: `data/runs/<experiment_id>/` with `config.yaml`, `run.json`, `episod
 |---|---|---|
 | 1 to 3 | Jungle Jaunt, Freezing Fun, Simian Swing | Training |
 | 4 | Deck Trek | Training (`configs/ppo/multi.yaml`, from 228 M) |
-| 5 to 7 | Rope Ravine, Tire Trail, Riggin' Rumble | Training |
-| 8 | Congo Carnage | **Test level** |
+| 5 | Rope Ravine (map 0x0A) | Training (from 16 Dec 2026) |
+| 6 | Tire Trail (map 0x0D) | Training (from 19 Dec 2026) |
+| 7 | Riggin' Rumble | Training |
+| 8 | Congo Carnage (map 0x02) | **Test level and monitor level** (user, 21 Dec 2026): never trained, tested every 2 M steps |
 | 9 | Arctic Barrel Arsenal | Training |
 
 Rules for the test level:
@@ -152,6 +157,14 @@ Rules for the test level:
 1. Do not train on it. Do not use recordings of it.
 2. Do not make a route of it.
 3. Do not select a checkpoint or a setting by its result.
+
+Rules for the monitor level (level 8 since 21 Dec 2026; levels 5 and 6 before they became training levels):
+
+1. Do not train on it. Do not make a route of it. Its only save state is the level start.
+2. `dkl-ppo-monitor` plays 32 runs from the start, without the 14 hints (9.2), every 2 M training steps, at action temperature 0.5.
+3. A run ends only when a life is lost, at the exit, after 15 s without a new furthest x, or after 3 minutes. Hits, a change to Diddy (and back), bonus rooms, a fall out of a bonus room and missed letters are permitted (user, 13 Dec 2026). These run rules apply only to unseen levels (the monitor level and the test level). On the training levels, a run still stops at the first hit, and a full run still needs all bonus rooms and KONG letters.
+4. Record the distance to the right (average and furthest, as a part of the level width). Show it on the dashboard.
+5. Do not select a checkpoint or a setting by its result. It only shows if an unseen level is in reach.
 
 ### 9.2 Hints
 

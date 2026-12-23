@@ -38,6 +38,22 @@ class LevelConfig(StrictModel):
     # True: the same for the KONG letters: a finish counts only if it has every letter seen in
     # any archive cell so far. (User rule, level 4.)
     require_all_letters: bool = False
+    # Main-map areas a run must not enter (x0, y0, x1, y1 in level px, inclusive): entering one
+    # ends the run (S14). For shortcuts that PPO cannot learn. Level 7 (user, 18 Dec 2026): the
+    # barrel cannon above the start post needs an enemy pulled in and a frame-exact bounce;
+    # 100% does not need it. An optional fifth value is a bonus bit: the area is a roadblock only
+    # while that room is not taken yet. Level 6 (user, 19 Dec 2026): drop from the cliff and go
+    # left into room 0x38 first, not past it to the right and back later.
+    forbidden_areas: list[tuple[int, int, int, int] | tuple[int, int, int, int, int]] = []
+    # Rules for a level that goes up (climb.py; user, 23 Dec 2026, level 4). no_bounce_on: a
+    # bounce on one of these object types ends a Go-Explore run (S15). max_descent: standing this
+    # many px below the highest place so far ends the run (S16, Go-Explore and route PPO).
+    no_bounce_on: list[int] = []
+    # Bonus map ID -> KONG letters (bits 3 to 0 = K, O, N, G) that a run must have when it leaves
+    # that room; without them it ends (S17). For letters that cannot be fetched later: on level 4
+    # K and O are below or in the first room, and max_descent allows no way back.
+    room_needs_letters: dict[int, int] = {}
+    max_descent: int | None = Field(default=None, ge=1)
 
 
 class ExploreConfig(StrictModel):
@@ -133,3 +149,19 @@ class GoExploreConfig(StrictModel):
                 target = target.setdefault(part, {})
             target[leaf] = yaml.safe_load(raw)
         return cls.model_validate(data)
+
+
+def in_forbidden_area(
+    areas: list[tuple[int, int, int, int] | tuple[int, int, int, int, int]],
+    x: float,
+    y: float,
+    bonus_mask: int,
+) -> bool:
+    """True when (x, y) is in an area of LevelConfig.forbidden_areas that applies now."""
+    for area in areas:
+        x0, y0, x1, y1 = area[:4]
+        if len(area) == 5 and bonus_mask >> area[4] & 1:
+            continue  # its room is taken: the roadblock is open
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return True
+    return False

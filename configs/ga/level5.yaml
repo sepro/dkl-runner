@@ -1,0 +1,31 @@
+# Level 5 (Rope Ravine, map 0x0A, snow, runs right): GA route, same recipe as levels 1 to 3.
+# Planned switch (user, 14 Dec 2026): level 4 leaves training if it has not improved by 303 M; level 5 becomes
+# a training level (GA route, then Go-Explore for bonus rooms and KONG letters). Level 6 stays the only unseen level.
+# Level 5 has 3 bonus rooms (user, 15 Dec 2026): a full run needs all three, all KONG letters and the exit.
+# Start state: l5_start_dk_partner (made 13 Dec 2026: level 4 route to the exit, then right on the world map).
+experiment_id: ga_l5_001
+env:
+  save_state: l5_start_dk_partner
+  no_progress_frames: 300        # S06: 5 seconds without a new maximum X
+  max_steps: 20000
+  stop_conditions: [S01, S02, S03, S04, S05, S06, S07, S08]
+parallel:
+  workers: 14
+recorder:
+  record_every: 4
+  capture_sprites: true
+fitness:
+  finish_x: 6000.0               # map 0x0A is 5792 px wide (origin 32): a fixed X above any reachable X
+mutation:
+  calm_factor: 0.02
+  always_focus_mutation: true
+  extend: 1.0
+  stall_boost: 1.0
+evolution:
+  population: 100
+  elite: 5
+  tournament: 4
+  crossover_rate: 0.2
+  max_generations: 2000
+  stall_generations: 50
+  seed: 0

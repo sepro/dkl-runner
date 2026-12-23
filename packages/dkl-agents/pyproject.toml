@@ -8,12 +8,8 @@ dependencies = [
   "matplotlib>=3.9",
 ]
 
-[project.optional-dependencies]
-# Pick exactly one: "cpu" (default container) or "gpu" (GPU container, RTX 4080).
-# The GA needs neither; PPO (Track B) needs torch and Stable-Baselines3.
-# "gpu" takes torch from PyPI, whose Linux wheel is the current CUDA build (2.15: CUDA 13.2).
-cpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
-gpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
+# torch, Stable-Baselines3 and tensorboard (PPO) come from the workspace root's dependency groups:
+# "gpu" by default (plain `uv sync`), "cpu" only on request. See the root pyproject.toml.
 
 [project.scripts]
 dkl-train-ga = "dkl_agents.ga.train:main"
@@ -21,28 +17,23 @@ dkl-ga-report = "dkl_agents.ga.report:main"
 dkl-train-ppo = "dkl_agents.ppo.train:main"
 dkl-train-ppo-route = "dkl_agents.ppo.route_train:main"
 dkl-ppo-race = "dkl_agents.ppo.race:main"
+dkl-ppo-monitor = "dkl_agents.ppo.monitor:main"
+dkl-ppo-examples = "dkl_agents.ppo.examples:main"
+dkl-ppo-capacity = "dkl_agents.ppo.capacity:main"
 dkl-train-goexplore = "dkl_agents.goexplore.train:main"
 dkl-goexplore-report = "dkl_agents.goexplore.report:main"
 dkl-goexplore-video = "dkl_agents.goexplore.video:main"
 dkl-goexplore-replays = "dkl_agents.goexplore.replays:main"
 dkl-polish-goexplore = "dkl_agents.goexplore.polish:main"
+dkl-route-check = "dkl_agents.goexplore.route_check:main"
 dkl-goexplore-migrate = "dkl_agents.goexplore.migrate:main"
 dkl-progress = "dkl_agents.progress:main"
 dkl-goexplore-assets = "dkl_agents.goexplore.assets:main"
 dkl-record-route = "dkl_agents.goexplore.record:main"
 dkl-ppo-race-scene = "dkl_agents.ppo.race_scene:main"
 
-[tool.uv]
-conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
-
 [tool.uv.sources]
 dkl-core = { workspace = true }
-torch = [{ index = "pytorch-cpu", extra = "cpu" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
 
 [build-system]
 requires = ["hatchling"]

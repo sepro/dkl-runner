@@ -1,0 +1,132 @@
+# Level 4 specialist (user, 14 Dec 2026): the generalist ppo_multi_002 trains on level 4 only, from its
+# 287.5 M checkpoint, until level 4 reaches 50% full runs (all bonus rooms and KONG letters) over four tests.
+# Then its best checkpoint (256-run race) becomes the frozen level 4 teacher of the generalist (multi.yaml), the
+# generalist resumes, and the normal teacher rule (M19) applies to level 4 from then on.
+# Why: level 4 stood still in the generalist (frontier 266 for 22 M steps; whole-route practice M21 flat after 8 M).
+# Same level settings as in multi.yaml at 287.5 M (whole-route practice, hard spots from all episodes, whole-route
+# cloning of the Go-Explore route). No level 5/6 monitor while the specialist runs (user).
+# Setup: data/session_files/2026-12-14/scripts/spec4_setup.sh. Run: spec4.sh (resumes). Stop: spec4_stop.sh.
+# Evals: data/runs/ppo_l4_spec_001_l4/eval.jsonl
+experiment_id: ppo_l4_spec_001
+
+levels:
+  - name: l4                       # level 4, masts and ropes of a ship: a climb, with Expresso in a bonus room
+    # M17 (228 M, 12 Dec, user): level 4 joins at a low rate. It starts with the reverse curriculum
+    # (backwards practice from the exit). Before: level 4 only when level 3 holds 65% (user rule, 11 Dec).
+    envs: 32                       # specialist: all games on level 4 (10 of 32 in the generalist). M22 (278 M, user): 6 -> 10, from level 3 (more practice for the whole-route plan, M21; user: the earlier 8-game limit no longer holds when training stalls). M18b (236 M): 4 -> 6 (frontier 350 -> 332 with 4 games). M18 (234 M): 2 -> 4 (backwards practice stuck at waypoint 350 since 230.5 M; frontier success rate 5% -> 20%, bar 30%)
+    speed: false
+    # M19 (240 M, 13 Dec, user): the Go-Explore route as level 4's teacher, until a PPO checkpoint passes it.
+    # A route is a fixed action list, not a policy, so it teaches by cloning: the whole route again for
+    # 1 M steps, then 12 cloning batches at hard spots (was 4), hard-spot mark 0.07 (was 0.12, as level 3).
+    # M19c (244 M, user): whole-route cloning back on, until level 4 gets a PPO teacher (50% over four tests);
+    # then set it to that step. User: some memorising is needed on these levels (KONG letters, secrets).
+    # After 241 M (hard-spot cloning only) the gain faded: average distance 4.0% -> 2.5%, furthest 12% -> 2%.
+    warm_start_until: 300000000    # M19: whole route 240 to 241 M. M17: 228.0 to 228.3 M after it joined
+    interleave_batches: 12
+    hazard_threshold: 0.07
+    # M19f (252 M, user): practice starts at hard spots 0.05 -> 0.30. 48 practice runs from waypoints 314-326
+    # (251.5 M): 3 succeeded, 33 lost a life: falls off the rope above 314, and runs off the right end of the
+    # platform at the rope's top instead of going up left (the right-run habit of levels 1 to 3).
+    hard_spot: 0.30
+    # M21 (277.5 M, 14 Dec, user): backwards practice ended by hand (train_state.json: curriculum_done true,
+    # frontier 266 kept). Practice starts now spread over all 393 waypoints and the hazard map covers the
+    # whole route. Why: frontier at 266 for 22 M steps (64 runs from 266-278 at 277 M: 1 success, 50 fell off
+    # the small mast platforms at 276-292 to a lower deck and stalled), and waypoints 117-265 got no practice
+    # starts at all (level-start runs end before 120, the frontier was at 266).
+    # Targeted practice off: it took the hard spots from level-start runs only (all before waypoint 120), and
+    # the hard-spot and own-state starts (55% of starts) went there. Now from all episodes (hazard map).
+    targeted: "off"
+    # M26 (295.5 M, 14 Dec, user): the specialist stood still for 8 M steps (practice from waypoints 196-293:
+    # 0 of 32 runs get 36 waypoints further; level-start runs 11% -> 7% average). (a) Falling below the route
+    # costs at once (reward.fall_shaping, per 32 px beyond 48 px, at most 10), and climbing back earns it back.
+    # (b) Half of the route starts from the mast climb (196-345). (c) More level starts: 0.2 -> 0.6 (weight next
+    # to curriculum 0.5 and archive 0.3), about 22% of the episodes (was about 10%).
+    fall_shaping: 1.0
+    practice_focus: {first: 196, last: 345, share: 0.5}
+    level_start: 0.6
+    level:
+      save_state: l4_start_dk_partner
+      main_map: 0x0B
+      bonus_maps: {0x2F: 0, 0x23: 1}
+      fall_fails_room: true
+      room_fall_ends_run: true
+    # Waypoints of 32 px as on the other levels. The archive has 16 px cells, so its states cannot be
+    # matched with them: no archive starts.
+    route: {archive_run: goexplore_l4_005, max_archive_starts: 0}        # 8189 frames
+
+
+target: {all_rooms: true, all_letters: true}
+
+env:
+  frame_skip: 4                  # speed stage later: 2
+  stack: 4
+  no_progress_frames: 600        # M14: 10 s (was 5 s). With exploration after 2 s, a stuck run has time to try something else
+  explore_after_frames: 120      # M14: after 2 s without a new waypoint, random actions (training only; short waits for an enemy stay free)
+  explore_probability: 0.1       # M14b (186.5 M): 0.2 -> 0.1. Level 1 fell from about 86% to 80% over four tests, brake in 47% of rounds
+  explore_hold: 4                # steps (16 frames) per random action: long enough for a jump
+  max_steps: 3000                # reference: about 735 steps from the level start
+  start_delay_max: 30
+  mid_start_delay_max: 8          # no-op frames before route/archive starts (no exact demo copies)
+  lookahead: 20
+  input_delay_probability: 0.03   # S5: button changes 1 to 3 frames late (training only); about 9 of 290 per run
+  input_delay_max: 3
+  button_inputs: true             # M7: the policy sees which buttons it holds (a jump needs a new press of A)
+
+reward:
+  waypoint: 1.0
+  bonus_room: 20.0
+  letter: 5.0
+  finish: 50.0
+  finish_time_scale: 0.01        # not 0.05 with base 10000: that adds 268 points to every finish (S1)
+  damage: -10.0
+  step: -0.01
+  stall: -10.0                   # M6: getting stuck is a failure like a fall (was: only cut off)
+  momentum: 3.0                  # S3: gain by building up to a run, lose it by breaking the run
+  momentum_waypoint: 0.5         # S4: up to +0.5 per new waypoint at running speed (runs, enemy bounces)
+  path_shaping: 2.0              # potential: minus distance to the reference path, in hard-spot run-ups
+  path_back: 24                  # 12 left the run-up from 86 without guidance (STRATEGY.md 4)
+
+# targeted (M10): hard spots for practice from level-start runs once a level stalls (TargetedPractice).
+starts: {targeted: {mode: after_stall}, level_start: 0.2, curriculum: 0.5, archive: 0.3, hard_spot: 0.05, hard_spot_back: 5,
+         own_hard_spot: 0.25, own_back: 24, own_buffer: 32, own_capture_probability: 0.3}   # hard_spot: demo states before measured hard spots; own_hard_spot: the policy's own states there
+# threshold: 0.15 in M4 (53.0 to 54.25 M) got the frontier past one gap per level, but left many half-learned jumps.
+curriculum: {span: 12, step: 6, threshold: 0.3, window: 40, success_waypoints: 36, review_share: 0.3}
+bc:
+  enabled: true                  # warm start before PPO (fresh runs only)
+  epochs: 40
+  batch_size: 64
+  learning_rate: 0.0003
+  # Cloning during PPO only near hard spots: waypoints where training episodes fail often.
+  interleave_mode: hard_spots    # "all" memorised the demo (STRATEGY.md 4)
+  interleave_batches: 4
+  warm_keeps_hard_spots: true    # M19e (248.5 M, user): level 4's whole-route cloning also keeps its hard-spot cloning (backwards practice stuck at 314 since 243.9 M)
+  interleave_weight: 1.0
+  interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY.md 4)
+  hazard_threshold: 0.12          # 0.2 from 119.6 M marked no level 2 spot (losses about 15% each at 133-139, 164-171) and practice stopped. 0.3 left waypoint 35 out (STRATEGY.md 4, 6)
+  hazard_min_visits: 30
+  hazard_decay: 0.9995
+  hazard_lead: 8                  # 3 was too short: the landing spot is set by the jump in (STRATEGY.md 4)
+# The agent's own 100% finishes (recorded by the workers): extra cloning data, and SIL.
+# Step A (30.75 M): clone from them too (26.6% -> 42.6% rolling 100% rate). Step B (32.5 M): SIL on top.
+own_runs: {clone: true, own_share: 0.5, buffer_samples: 40000, keep: mixed}   # from the next resume (user, 12 Dec): half the newest finishes at any speed, half the fastest; on the level 3 specialist (S1b) the tests went from 48-66% to 66-69%. M15d (209 M): fastest only
+sil: {enabled: true, batches: 8, batch_size: 128, weight: 0.1, value_weight: 0.01}   # M15c (209 M): 4 -> 8, the best own runs more often (user)
+imitate_every_update: true       # M15c (209 M): levels 2 and 3 both clone at every update (no turns), so level 3 keeps its share
+# S2b: clone the fastest of the agent's own passes (S8: the fastest 10%, was 25%; S10: weight 1.0, was 0.3). No route samples (own_share 1.0): with
+# half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).
+pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, window: 8,
+       min_excess: 8, quantile: 0.1, min_passes: 20}
+eval: {interval: 500000, stochastic: 64, deterministic: 1, envs: 4}   # specialist: 64 runs per test on 4 workers (less noise for the 50% goal), as the level 3 specialist
+
+ppo:
+  n_envs: 32                     # specialist: all on level 4. Generalist: 4 + 10 + 18 since 208 M (M15); 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
+  total_steps: 400000000
+  learning_rate: 0.00007        # M13: 7e-5 from 149 M (brake in 95% of rounds after level 3 came back); S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
+  n_steps: 128
+  batch_size: 256
+  n_epochs: 4
+  gamma: 0.995                   # 200-step horizon: the finish is 735 steps from the start
+  ent_coef: 0.01
+  clip_range: 0.1
+  target_kl: 0.02                 # M13: 0.02 from 151 M (brake in 73% of rounds after the lr cut to 7e-5). From 133.5 M: 0.015. Normal KL about 0.008; 134-135.5 M (collapse): 0.011-0.012
+  device: auto
+  seed: 0

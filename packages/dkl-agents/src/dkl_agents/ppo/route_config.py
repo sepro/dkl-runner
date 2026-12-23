@@ -74,6 +74,18 @@ class LevelTask(StrictModel):
     # Cloning from the own best runs (SIL, interleaved cloning near the hard spots). Default (None):
     # only levels without a teacher. True: also a level with a teacher (M15c, level 2).
     imitate: bool | None = None
+    # More route starts at one stretch of the route (after the backwards practice), and the fall
+    # cost
+    # (reward.fall_shaping) for this level only. Level 4 (14 Dec, user): the mast climb at 196-345.
+    # One stretch, or several (shares add up; level 7, 19 Dec: the start and a stretch at the end).
+    practice_focus: PracticeFocus | list[PracticeFocus] | None = None
+    fall_shaping: float | None = Field(default=None, ge=0)
+    # A race whose full runs fill the own-run store at the start (examples.py), the share of the
+    # cloning drawn from the store instead of the route (own_runs.own_share), and the part of the
+    # route a finish must cover to enter it (own_runs.min_cover). Level 6 (21 Dec 2026).
+    examples: str | None = None
+    own_share: float | None = Field(default=None, ge=0, le=1)
+    own_min_cover: float | None = Field(default=None, ge=0, le=1)
 
 
 class TargetConfig(StrictModel):
@@ -96,6 +108,11 @@ class RouteEnvSettings(StrictModel):
     mid_start_delay_max: int = 8
     # A waypoint counts if it is at most this many waypoints ahead: small shortcuts are allowed.
     lookahead: int = Field(default=20, ge=1)
+    # While the Kong falls, a waypoint counts only if it is at most this many ahead; a longer skip
+    # counts after the landing. Level 4 (23 Dec 2026): the route jumps left over a gap and comes
+    # back below the ledge, so a fall into the gap touched waypoint 19 from waypoint 10. That paid
+    # 9 of the 10 points a death costs, and the policy learned to walk off the ledge. None: off.
+    fall_skip: int | None = Field(default=None, ge=1)
     # Random late inputs during play (user idea): with this probability a change of buttons comes 1
     # to input_delay_max frames late, and the old buttons stay held until then (1 frame: 16.7 ms).
     # Against memorised timing: a start delay only disturbs the beginning of a run. Training
@@ -123,6 +140,12 @@ class RewardSettings(StrictModel):
     waypoint: float = 1.0
     bonus_room: float = 20.0  # room completed properly (bit set by the 100% rule)
     letter: float = 5.0
+    # Per enemy defeated by a bounce (route_env.DefeatWatch). User, 19 Dec 2026: on level 6 the
+    # policy jumped over a Slippa instead of on it, and was worse off for it. 0: off.
+    enemy_defeat: float = Field(default=0.0, ge=0)
+    # Cost per useless jump: one that lands with no new waypoint, enemy, room or letter since the
+    # take-off (route_env.RouteTracker._check_jump). User, 19 Dec 2026. 0: off.
+    useless_jump: float = Field(default=0.0, ge=0)
     finish: float = 50.0  # only when the target is met
     finish_time_scale: float = 0.01  # + scale x (finish_time_base - level frames)
     finish_time_base: int = 10_000
@@ -148,6 +171,18 @@ class RewardSettings(StrictModel):
     # waypoint pays once, so running or bouncing in circles earns nothing. Pays for a kept run, and
     # for a bounce off an enemy, which gives running speed in the air (a jump gives 1.34 to 1.62).
     momentum_waypoint: float = Field(default=0.0, ge=0)
+    # Potential-based cost of falling below the route: reward x minus the height (32 px units) below
+    # the
+    # last main-map waypoint reached, beyond fall_tolerance px, at most fall_cap units. A fall to a
+    # lower
+    # deck costs at once; climbing back up earns it back. Not set to 0 at the end of an episode, so
+    # a run
+    # that ends low keeps the cost. Added for level 4 (a climb up masts, 14 Dec, user): practice
+    # runs fell
+    # off the small mast platforms and paid nothing until the stall stop 10 s later.
+    fall_shaping: float = Field(default=0.0, ge=0)
+    fall_tolerance: float = Field(default=48.0, ge=0)
+    fall_cap: float = Field(default=10.0, gt=0)
 
 
 class TargetedPractice(StrictModel):
@@ -167,6 +202,14 @@ class TargetedPractice(StrictModel):
     window: int = Field(default=8, ge=1)  # evals per rolling mean of the eval 100% rate
     patience: int = Field(default=16, ge=1)  # evals without a new best rolling mean
     min_gain: float = Field(default=0.02, ge=0)  # a new best must beat the old one by this much
+
+
+class PracticeFocus(StrictModel):
+    """After the backwards practice: the share of route starts drawn from waypoints first..last."""
+
+    first: int = Field(ge=0)
+    last: int = Field(ge=0)
+    share: float = Field(ge=0, le=1)
 
 
 class StartMix(StrictModel):
@@ -195,6 +238,9 @@ class StartMix(StrictModel):
     own_buffer: int = Field(default=32, ge=1)
     own_capture_probability: float = 0.3
     targeted: TargetedPractice = TargetedPractice()
+    # Route starts after the backwards practice: this share from a stretch of the route, the rest
+    # uniform.
+    focus: PracticeFocus | list[PracticeFocus] | None = None
 
 
 class CurriculumSettings(StrictModel):
@@ -223,6 +269,9 @@ class BCSettings(StrictModel):
     # PPO unlearned the hidden rope into room 0x28 because "go right" pays everywhere else).
     interleave_batches: int = 0
     warm_batches: int = Field(default=8, ge=1)  # per PPO update (LevelTask.warm_start_until)
+    # True: during a warm start the hard-spot cloning (interleave_batches) runs too, after the
+    # whole-route batches (InterleavedBC.step).
+    warm_keeps_hard_spots: bool = False
     interleave_weight: float = 0.3
     interleave_until: int = 20_000_000  # the weight falls linearly to 0 at this step
     # "hard_spots": clone only demo samples just before waypoints where training episodes fail
@@ -256,6 +305,9 @@ class OwnRunSettings(StrictModel):
     # "mixed" (user, 12 Dec 2026, level 3 specialist, where reliability is the goal): half the
     # newest finishes at any speed, half the fastest (OwnRunBuffer).
     keep: Literal["newest", "fastest", "mixed"] = "fastest"
+    # Part of the route a finish must cover to enter the store. Practice finishes that start near
+    # the exit only teach the last seconds of the level. 0: every finish.
+    min_cover: float = Field(default=0.0, ge=0, le=1)
 
 
 class SILSettings(StrictModel):
@@ -292,7 +344,16 @@ class EvalSettings(StrictModel):
     interval: int = 250_000  # env steps
     stochastic: int = 32
     deterministic: int = 1
+    # Runs at a lower temperature (sharp.py): how well the policy plays without its rare slips.
+    sharp: int = 0
+    sharp_temperature: float = Field(default=0.5, ge=0, le=1)
     envs: int = Field(default=8, ge=1)  # parallel eval workers (training pauses during eval)
+    # Stall watchdog (user, 18 Dec 2026: a stuck level 7 specialist cost a night). When no
+    # level improved for this many steps (test progress_mean or target_rate up by stall_gain, or
+    # the backwards-practice frontier one waypoint nearer the start), the trainer writes STALLED
+    # and STOP in its run folder and ends; the run script then resumes the generalist. None: off.
+    stall_stop_steps: int | None = None
+    stall_gain: float = Field(default=0.02, ge=0)
 
 
 class NetworkSettings(StrictModel):
@@ -350,11 +411,14 @@ class RoutePPOConfig(StrictModel):
             "levels": [],
             "level_name": task.name,
         }
+        reward: dict[str, Any] = {}
         if not task.speed:
-            update["reward"] = self.reward.model_copy(
-                update={"momentum": 0.0, "momentum_waypoint": 0.0}
-            )
+            reward.update(momentum=0.0, momentum_waypoint=0.0)
             update["pace"] = self.pace.model_copy(update={"enabled": False})
+        if task.fall_shaping is not None:
+            reward["fall_shaping"] = task.fall_shaping
+        if reward:
+            update["reward"] = self.reward.model_copy(update=reward)
         starts: dict[str, Any] = {}
         if task.level_start is not None:
             starts["level_start"] = task.level_start
@@ -366,6 +430,8 @@ class RoutePPOConfig(StrictModel):
             starts["hard_spot"] = task.hard_spot
         if task.own_hard_spot is not None:
             starts["own_hard_spot"] = task.own_hard_spot
+        if task.practice_focus is not None:
+            starts["focus"] = task.practice_focus
         if starts:
             update["starts"] = self.starts.model_copy(update=starts)
         bc: dict[str, Any] = {}
@@ -373,6 +439,13 @@ class RoutePPOConfig(StrictModel):
             bc["hazard_threshold"] = task.hazard_threshold
         if task.interleave_batches is not None:
             bc["interleave_batches"] = task.interleave_batches
+        own: dict[str, Any] = {}
+        if task.own_share is not None:
+            own["own_share"] = task.own_share
+        if task.own_min_cover is not None:
+            own["min_cover"] = task.own_min_cover
+        if own:
+            update["own_runs"] = self.own_runs.model_copy(update=own)
         if bc:
             update["bc"] = self.bc.model_copy(update=bc)
         return self.model_copy(update=update)

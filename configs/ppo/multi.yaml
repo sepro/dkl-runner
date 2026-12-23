@@ -1,4 +1,4 @@
-# One policy for levels 1, 2 and 3 (and level 4 at a low rate from 228 M), from the level 1 speed policy (STRATEGY.md 5).
+# One policy for levels 1, 2, 3, 5 and 6 (level 4 from 228 M to 287.5 M; level 5 instead from 16 Dec 2026; level 6 from 21 Dec 2026, M42), from the level 1 speed policy (STRATEGY.md 5).
 # Setup: copy a level 1 checkpoint to data/runs/ppo_multi_002/checkpoints/.
 # Run:   uv run dkl-train-ppo-route configs/ppo/multi.yaml      (resumes from the last checkpoint)
 # Evals per level: data/runs/ppo_multi_002_<level>/eval.jsonl; charts: jj/, ff/ and l3/ in TensorBoard.
@@ -7,7 +7,7 @@ experiment_id: ppo_multi_002   # 001: without a teacher, level 1 fell from 92% t
 levels:
   - name: jj                       # level 1, Jungle Jaunt: already learned; the frozen teacher and practice keep it
     learned: true
-    envs: 4                        # 130.5 M: 3 to 4 (level 1 dipped to 77%)
+    envs: 1                        # M34 (307.5 M, 17 Dec): 2 -> 1, one game to level 3 (level 3 at 64.8% < 65%; level 1 at 90.6%, level 2 at 68.8% has no room). M24 (282 M, 14 Dec): 3 -> 2, one game to level 3 (level 3 floor: 61.7%; level 1 at 91.4%, level 2 at 68.8% too close to its floor). M20 (255.5 M): 4 -> 3, 1 game to level 2 (level 2 at 64.8% < its 65% floor; level 1 at 90.6%). 130.5 M: 3 to 4 (level 1 dipped to 77%, before it had a teacher)
     teacher: {run: ppo_route_jj_s11, checkpoint: ckpt_051250010.zip, weight: 1.0, batches: 10, batch_size: 256}   # M15b (208.5 M): 14 -> 10, level 1 at 87-92%: relax a little for levels 2 and 3 (user). M14c (190 M): 8 -> 14 (about n_envs/18 = 32/18). Level 1 at 77-81% since M14 (was 86%)
     level:
       save_state: jj_start_dk
@@ -17,8 +17,11 @@ levels:
       room_fall_ends_run: true
     route: {archive_run: goexplore_jj_002, max_archive_starts: 4000}     # 2928 frames
   - name: ff                       # level 2, Freezing Fun: 78% at 147.5 M (100 of 128 over four tests); a frozen teacher keeps it, as level 1
-    envs: 8                        # M17 (228 M): 10 -> 8, 2 games to level 4 (level 2 at 84% over four tests). M15 (207.5 M): 6 -> 10, user: keep level 2 above 65%. M13: most games to level 3 (28 from 135.5 M to 147.5 M)
-    teacher: {run: ppo_multi_002_ff_teacher, checkpoint: ckpt_147500012.zip, weight: 1.0, batches: 14, batch_size: 256}   # M15 (207.5 M): 8 -> 14, as level 1 in M14c (77-81% -> 87-92%)
+    envs: 5                        # M42 (345 M, 21 Dec): 6 -> 5, one game to level 6 (level 2 at 72.7% over four tests at 343 M). M39 (331.5 M, 18 Dec): 5 -> 6, one game from level 5 (level 2 at 64.1% < 65% floor; level 3 at 67.2% and the level 2/3 swaps M35-M38 went back and forth; level 5 has no floor yet). M38 (324.5 M, 17 Dec): 6 -> 5, one game to level 3 (level 3 at 60.2% < 65% floor; level 2 at 76.6%). M37 (321.5 M, 17 Dec, user: most training to levels 5 and 7): 7 -> 6, one game to level 5 (level 2 at 72.7%). M36 (313.5 M, 17 Dec): 8 -> 7, one game to level 3 (level 3 at 60.9% < 65%; level 2 at 72.7%). M35 (309 M, 17 Dec): 7 -> 8, one game back from level 3 (level 2 at 64.1% < 65%; level 3 at 67.2%). M31 (291 M, 16 Dec): 8 -> 7, one game to level 3 (level 3 at 62.5% < its 65% floor; level 2 at 71.9%). M23 (278.5 M, 14 Dec): 9 -> 8, one game to level 3 (level 3 floor 65%, user). M20 (255.5 M): 8 -> 9 (floor rule: level 2 at 64.8% over four tests). M17 (228 M): 10 -> 8, 2 games to level 4 (level 2 at 84% over four tests). M15 (207.5 M): 6 -> 10, user: keep level 2 above 65%. M13: most games to level 3 (28 from 135.5 M to 147.5 M)
+    # M19d (244 M, teacher rule): the generalist's 244 M checkpoint replaces the 147.5 M teacher. 256-run races:
+    # 244 M 73.8% at 100% (189), distance 83.9%, mean 58.89 s; 147.5 M 73.4% (188), 84.4%, 58.91 s.
+    # M19g (252.5 M, teacher rule): 256-run races: 252.5 M 75.8% (194), distance 86.6%, mean 58.96 s; 244 M 73.8%.
+    teacher: {run: ppo_multi_002_ff_teacher_252M, checkpoint: ckpt_252500012.zip, weight: 1.0, batches: 14, batch_size: 256}   # M15 (207.5 M): 8 -> 14, as level 1 in M14c (77-81% -> 87-92%)
     imitate: true                  # M15c (209 M): also clone its own best runs (SIL, cloning near hard spots) next to the teacher (user)
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
     targeted: "on"                 # M13: not "learned" (78%, not 90% as level 1): keep the hard-spot practice next to the teacher
@@ -32,12 +35,12 @@ levels:
       room_fall_ends_run: true
     route: {archive_run: goexplore_ff_001, max_archive_starts: 4000}     # 3940 frames
   - name: l3                       # level 3, jungle with ropes over pits: back at 147.5 M (paused 135.5 M to 147.5 M for level 2)
-    envs: 14                       # M18b (236 M): 16 -> 14 (ramp; levels 1-3 held: 87.5, 77.3, 70.3%). M18 (234 M): 18 -> 16, 2 games to level 4 (user: level 4 up to 8 games while the other levels hold). M15 (207.5 M): 22 -> 18. M16: still most games (user)
+    envs: 14                       # M45 (355.5 M, 21 Dec): 13 -> 14, a 34th game (level 3 at 62.5% over four tests, under its floor again; load 6.8 of 16 threads, 5 GB free). M43 (347 M, 21 Dec): 12 -> 13, a 33rd game (level 3 at 64.1% < 65% over four tests; no level gives one up). M42 (345 M, 21 Dec): 16 -> 12, four games to level 6 (level 3 at 70.3% at 343 M; its teacher has 28 batches). M40 (334.5 M, 19 Dec): 15 -> 16, one game from level 5 (level 3 at 61.7% < 65% floor; level 2 at 71.1% got its game in M39, so not from level 2 again). M38 (324.5 M, 17 Dec): 14 -> 15, one game from level 2 (level 3 at 60.2%). M36 (313.5 M, 17 Dec): 13 -> 14, one game from level 2 (level 3 at 60.9%). M35 (309 M, 17 Dec): 14 -> 13, one game back to level 2 (level 2 at 64.1%). M34 (307.5 M, 17 Dec): 13 -> 14, one game from level 1 (level 3 at 64.8%). M31 (291 M, 16 Dec): 12 -> 13, one game from level 2 (level 3 at 62.5% over four tests). M24 (282 M): 11 -> 12, one game from level 1 (level 3 at 61.7%, below its 65% floor). M23 (278.5 M, user: level 3 floor 65%): 10 -> 11 (level 3 at 58.6%), one game from level 2. M22 (278 M, 14 Dec, user): 14 -> 10, four games to level 4 (level 3 at 57.0% over four tests). M18b (236 M): 16 -> 14 (ramp; levels 1-3 held: 87.5, 77.3, 70.3%). M18 (234 M): 18 -> 16, 2 games to level 4 (user: level 4 up to 8 games while the other levels hold). M15 (207.5 M): 22 -> 18. M16: still most games (user)
     # M16 (226.5 M, 12 Dec): frozen teacher from the level 3 specialist (S1), its 238 M checkpoint: 66.0% at 100%,
     # distance 75.8%, mean 46.62 s in a 256-run race (generalist at 226.5 M: 49.2% over four tests)
     # M19b (243 M, 13 Dec, teacher rule): the generalist's own 243 M checkpoint replaces the specialist teacher.
     # 256-run races: 243 M 70.7% at 100%, distance 78.9%, mean 46.63 s; specialist 238 M 66.0%, 75.8%, 46.62 s.
-    teacher: {run: ppo_multi_002_l3_teacher_243M, checkpoint: ckpt_243000012.zip, weight: 1.0, batches: 14, batch_size: 256}
+    teacher: {run: ppo_multi_002_l3_teacher_362M, checkpoint: ckpt_362500030.zip, weight: 2.0, batches: 28, batch_size: 256}   # M33 (301 M, 17 Dec): batches 20 -> 28 (level 3 at 60.9% over four tests after M31, M32 and the brake back at 0.02; level 2 at 71.9% and level 1 with 2 games kept, level 5 rising). M32 (293.5 M, 16 Dec): weight 1.5 -> 2.0 (level 3 at 58.6% over four tests, tests 84 -> 50, 50, 50% after M31; level 2 at 68.8% cannot spare a game, level 1 has 2). M25 (286 M): weight 1.0 -> 1.5 (level 3 at 59.4%, below its floor; no games left to move). M23 (278.5 M): batches 14 -> 20 (level 3 below its 65% floor; user: stronger teacher)
     imitate: true                  # M16: also clone its own best runs next to the teacher, as level 2
     targeted: "on"                 # M16: keep the hard-spot practice next to the teacher, as level 2
     level_start: 1.0               # M8: about 40% of the episodes from the level start (0.2 gave 14%)
@@ -55,30 +58,75 @@ levels:
       bonus_maps: {0x38: 0, 0x26: 1}
       fall_fails_room: true
       room_fall_ends_run: true
+    # M47 (363 M, 21 Dec, user): practice where 192 runs of 362.5 M still end at temperature 0 to 1: a hit at waypoints
+    # 20-29, and the falls out of room 0x26 (entered at 105, left at 121).
+    practice_focus:
+      - {first: 8, last: 28, share: 0.15}
+      - {first: 96, last: 116, share: 0.25}
     route: {archive_run: goexplore_l3_002, max_archive_starts: 4000}     # 2935 frames
-  - name: l4                       # level 4, masts and ropes of a ship: a climb, with Expresso in a bonus room
-    # M17 (228 M, 12 Dec, user): level 4 joins at a low rate. It starts with the reverse curriculum
-    # (backwards practice from the exit). Before: level 4 only when level 3 holds 65% (user rule, 11 Dec).
-    envs: 6                        # M18b (236 M): 4 -> 6 (frontier 350 -> 332 with 4 games). M18 (234 M): 2 -> 4 (backwards practice stuck at waypoint 350 since 230.5 M; frontier success rate 5% -> 20%, bar 30%)
+  - name: l5                       # level 5, Rope Ravine (map 0x0A): snow, ropes over a ravine, runs right
+    # M29 (16 Dec 2026, user rule): level 5 replaces level 4 (out since 15 Dec: no full run in 90 M specialist steps;
+    # its block: data/session_files/2026-12-15/multi_l4_block.yaml). Teacher: the level 5 specialist ppo_l5_spec_001
+    # (287.5 to 340.5 M, Go-Explore route goexplore_l5_001), 65.6% full runs over its last four tests.
+    envs: 9                        # M40 (334.5 M, 19 Dec): 10 -> 9, one game to level 3 (level 3 at 61.7%). M39 (331.5 M, 18 Dec): 11 -> 10, one game to level 2 (level 2 at 64.1%). M37 (321.5 M, user): 10 -> 11, one game from level 2. level 4's games
+    teacher: {run: ppo_multi_002_l5_teacher_381M, checkpoint: ckpt_381000031.zip, weight: 1.0, batches: 14, batch_size: 256}
+    imitate: true                  # as levels 2 and 3: also clone its own best runs next to the teacher
+    targeted: "on"                 # as levels 2 and 3
     speed: false
-    # M19 (240 M, 13 Dec, user): the Go-Explore route as level 4's teacher, until a PPO checkpoint passes it.
-    # A route is a fixed action list, not a policy, so it teaches by cloning: the whole route again for
-    # 1 M steps, then 12 cloning batches at hard spots (was 4), hard-spot mark 0.07 (was 0.12, as level 3).
-    # M19c (244 M, user): whole-route cloning back on, until level 4 gets a PPO teacher (50% over four tests);
-    # then set it to that step. User: some memorising is needed on these levels (KONG letters, secrets).
-    # After 241 M (hard-spot cloning only) the gain faded: average distance 4.0% -> 2.5%, furthest 12% -> 2%.
-    warm_start_until: 300000000    # M19: whole route 240 to 241 M. M17: 228.0 to 228.3 M after it joined
-    interleave_batches: 12
+    level_start: 1.0               # as levels 2, 3 and the specialist
+    warm_start_until: 287500012    # no whole-route cloning: the specialist is the teacher now
+    interleave_batches: 4          # as level 3 (the specialist had 12, with whole-route cloning)
     hazard_threshold: 0.07
+    hard_spot: 0.15
+    own_hard_spot: 0.35
     level:
-      save_state: l4_start_dk_partner
-      main_map: 0x0B
-      bonus_maps: {0x2F: 0, 0x23: 1}
+      save_state: l5_start_dk_partner
+      main_map: 0x0A
+      bonus_maps: {0x34: 0, 0x38: 1}
       fall_fails_room: true
       room_fall_ends_run: true
-    # Waypoints of 32 px as on the other levels. The archive has 16 px cells, so its states cannot be
-    # matched with them: no archive starts.
-    route: {archive_run: goexplore_l4_005, max_archive_starts: 0}        # 8189 frames
+    # M47: as level 3: the fall at waypoints 120-129 and the hit at 160-169 (x ~1800).
+    practice_focus:
+      - {first: 108, last: 128, share: 0.2}
+      - {first: 150, last: 166, share: 0.2}
+    route: {archive_run: goexplore_l5_001, max_archive_starts: 4000}     # 4632 frames
+  - name: l6                       # level 6, Tire Trail (map 0x0D)
+    # M42 (21 Dec 2026, 07:00 GMT+1, user): level 6 joins before its specialist reached 50% (user: ignore the 50% goal).
+    # Teacher: the level 6 specialist ppo_l6_spec_002 (route goexplore_l6_002, roadblock, enemy reward; STRATEGY.md L6a-L6h)
+    # at 415.0 M: 31.6% (81 of 256) over its last four tests, 256-run race 32.0% (82 of 256) (the level 6 bar).
+    envs: 10                       # M46 (358.5 M, 21 Dec, user: at least double level 6's training): 5 -> 10, five new games (39 in all), so no level gives one up. M42: four games from level 3, one from level 2
+    teacher: {run: ppo_multi_002_l6_teacher_429M_b, checkpoint: ckpt_429000012.zip, weight: 1.0, batches: 28, batch_size: 256}   # M47: 14 -> 28
+    # M47: the specialist's full runs in the own-run store. Before, half of each teacher batch came from 31 finishes of
+    # about 44 steps near the exit, and the cloning only had the Go-Explore route (a poor teacher: C2).
+    examples: ppo_l6_spec_002_l6_race_429000012
+    own_share: 1.0                 # cloning from the store only, not from the route
+    own_min_cover: 0.5             # no finishes that started in the second half of the route
+    imitate: true                  # as levels 2, 3 and 5
+    targeted: "on"                 # as levels 2, 3 and 5
+    speed: false
+    level_start: 1.0               # as the other levels and the specialist
+    warm_start_until: 345000012    # no whole-route cloning: the specialist is the teacher now
+    interleave_batches: 4          # as level 5 (the specialist had 12, with whole-route cloning)
+    hazard_threshold: 0.07
+    hard_spot: 0.15
+    own_hard_spot: 0.35
+    # The specialist's practice stretches (L6f, L6h): bee 60-80, hidden enemy 100-118, rope pit to room 0x25 116-145,
+    # room 0x25 to room 0x27 150-268.
+    practice_focus:
+      - {first: 58, last: 75, share: 0.1}     # M47: the stretches of the specialist's L6i
+      - {first: 98, last: 118, share: 0.15}
+      - {first: 116, last: 145, share: 0.15}
+      - {first: 195, last: 215, share: 0.15}
+      - {first: 216, last: 262, share: 0.1}
+      - {first: 262, last: 285, share: 0.2}
+    level:
+      save_state: l6_start_dk_partner
+      main_map: 0x0D
+      bonus_maps: {0x25: 0, 0x27: 1, 0x38: 2}
+      fall_fails_room: true
+      room_fall_ends_run: true
+      forbidden_areas: [[450, 0, 6000, 1000, 2]]   # roadblock (user, 19 Dec): right of x 450 closed until room 0x38
+    route: {archive_run: goexplore_l6_002, max_archive_starts: 4000}     # 4661 frames
 
 target: {all_rooms: true, all_letters: true}
 
@@ -93,6 +141,7 @@ env:
   start_delay_max: 30
   mid_start_delay_max: 8          # no-op frames before route/archive starts (no exact demo copies)
   lookahead: 20
+  fall_skip: 3                   # M50 (382 M, 23 Dec, user): no reward for falling past later waypoints (STRATEGY.md L4d)
   input_delay_probability: 0.03   # S5: button changes 1 to 3 frames late (training only); about 9 of 290 per run
   input_delay_max: 3
   button_inputs: true             # M7: the policy sees which buttons it holds (a jump needs a new press of A)
@@ -101,6 +150,8 @@ reward:
   waypoint: 1.0
   bonus_room: 20.0
   letter: 5.0
+  enemy_defeat: 2.0              # M44b (349.5 M, 21 Dec, user): back on; M44 (349 M) had turned it off for 0.5 M steps on a confounded signal (level 6 joined at the same time). M41 (user, 20 Dec): an enemy taken out by a stomp or a roll (route_env.DefeatWatch), as level 6
+  useless_jump: 0.5              # M44b (user): back on. M41 (user, 20 Dec): a jump that lands with no new waypoint, enemy, room or letter
   finish: 50.0
   finish_time_scale: 0.01        # not 0.05 with base 10000: that adds 268 points to every finish (S1)
   damage: -10.0
@@ -124,6 +175,7 @@ bc:
   # Cloning during PPO only near hard spots: waypoints where training episodes fail often.
   interleave_mode: hard_spots    # "all" memorised the demo (STRATEGY.md 4)
   interleave_batches: 4
+  warm_keeps_hard_spots: true    # M19e (248.5 M, user): level 4's whole-route cloning also keeps its hard-spot cloning (backwards practice stuck at 314 since 243.9 M)
   interleave_weight: 1.0
   interleave_until: 1000000000     # practically constant: the 20 M fade halved cloning by 10 M (STRATEGY.md 4)
   hazard_threshold: 0.12          # 0.2 from 119.6 M marked no level 2 spot (losses about 15% each at 133-139, 164-171) and practice stopped. 0.3 left waypoint 35 out (STRATEGY.md 4, 6)
@@ -139,11 +191,11 @@ imitate_every_update: true       # M15c (209 M): levels 2 and 3 both clone at ev
 # half of the batch from the route the policy memorised it and the 100% rate fell to 12% (S2).
 pace: {enabled: true, batches: 4, batch_size: 128, weight: 1.0, own_share: 1.0, window: 8,
        min_excess: 8, quantile: 0.1, min_passes: 20}
-eval: {interval: 500000, stochastic: 32, deterministic: 1, envs: 2}   # envs: eval workers per level. 32 runs on 2 workers since 130 M (light workers: 126 MB each)
+eval: {interval: 1000000, stochastic: 16, deterministic: 1, sharp: 64, sharp_temperature: 0.5, envs: 3}   # M47 (user): 64 runs at half randomness every 1 M steps are the score now (four tests: 256 runs); 16 drawn as before. Was: 500000, 32, 2 envs.   # envs: eval workers per level. 32 runs on 2 workers since 130 M (light workers: 126 MB each)
 
 ppo:
-  n_envs: 32                     # 4 + 10 + 18 since 208 M (M15); 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
-  total_steps: 300000000
+  n_envs: 39                     # M46 (358.5 M): 34 -> 39, five more games for level 6 (5.9 GB free, load 4.5 of 16 threads). M45 (355.5 M): 33 -> 34, the extra game to level 3. M43 (347 M): 32 -> 33, the extra game to level 3. 4 + 10 + 18 since 208 M (M15); 4 + 6 + 22 since 147.5 M (M13); 4 + 28 (level 3 paused) since 135.5 M; 4 + 24 + 4 since 131.5 M (light games: about 150 MB each); 28: 764 steps/s, 18: 645; 3 + 14 + 1 in M9
+  total_steps: 500000000          # was 300 M (14 Dec): the run passed 287 M
   learning_rate: 0.00007        # M13: 7e-5 from 149 M (brake in 95% of rounds after level 3 came back); S6: 0.00025 gave KL 0.03 to 0.07 and the policy drifted; now 0.006
   n_steps: 128
   batch_size: 256
@@ -151,6 +203,6 @@ ppo:
   gamma: 0.995                   # 200-step horizon: the finish is 735 steps from the start
   ent_coef: 0.01
   clip_range: 0.1
-  target_kl: 0.02                 # M13: 0.02 from 151 M (brake in 73% of rounds after the lr cut to 7e-5). From 133.5 M: 0.015. Normal KL about 0.008; 134-135.5 M (collapse): 0.011-0.012
+  target_kl: 0.03                 # M46 (358.5 M, user: relax the brake a bit): 0.02 -> 0.03 (brake in 37% of rounds since 355.5 M). M30 back (297.5 M, 17 Dec): 0.03 -> 0.02, level 3 stayed below its floor at 0.03 (59.4% at the step, 55.5-59.4% after; M31 and M32 did not lift it) and level 2 fell to 65.6%; brake in 16-27% of updates at 0.03. M30 (288.5 M, 16 Dec, user): release slowly, 0.02 -> 0.03 -> 0.045 -> 0.07 -> 0.1 -> off, one step per 2-hourly update while the brake stops most updates and no level falls (brake in 200 of 202 rounds at 0.02 after M29; specialist without brake: M28). M13: 0.02 from 151 M (brake in 73% of rounds after the lr cut to 7e-5). From 133.5 M: 0.015. Normal KL about 0.008; 134-135.5 M (collapse): 0.011-0.012
   device: auto
   seed: 0

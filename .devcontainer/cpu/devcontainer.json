@@ -41,7 +41,6 @@
   ],
   "containerEnv": {
     "DKL_DATA": "${containerWorkspaceFolder}/data",
-    "DKL_TORCH_EXTRA": "cpu",
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude"
   },
   "postCreateCommand": "bash .devcontainer/post-create.sh",

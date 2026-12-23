@@ -46,6 +46,9 @@ def main() -> None:
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--level", help="level of a multi-level config, e.g. ff (default: first)")
     parser.add_argument(
+        "--temperature", type=float, default=1.0, help="1: as the policy; 0.5: sharper (sharp.py)"
+    )
+    parser.add_argument(
         "--input-delay", action="store_true", help="keep the config's random late inputs"
     )
     parser.add_argument(
@@ -59,6 +62,7 @@ def main() -> None:
     from stable_baselines3 import PPO
 
     from .route_env import make_route_env
+    from .sharp import sharp_actions
     from .vec_env import LightSubprocVecEnv
 
     config = RoutePPOConfig.load(args.config, args.set)
@@ -120,7 +124,7 @@ def main() -> None:
     printed = 0
     observation = venv.reset()
     while any(remaining):
-        actions, _ = model.predict(observation, deterministic=False)  # type: ignore[arg-type]
+        actions = sharp_actions(model, observation, args.temperature)
         observation, _, dones, infos = venv.step(actions)
         for i, done in enumerate(dones):
             taken[i].append(int(actions[i]))
@@ -164,6 +168,7 @@ def main() -> None:
         "level": args.level,
         "record_every": args.record_every,
         "checkpoint": checkpoint.name,
+        "temperature": args.temperature,
         "runs": len(rows),
         "finished": sum(r["stop"] == "S05" for r in rows),
         "target": len(target),

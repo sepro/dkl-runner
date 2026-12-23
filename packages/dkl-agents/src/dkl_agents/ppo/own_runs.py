@@ -15,13 +15,37 @@ per screen, about 2000 screens per rollout for the teacher, SIL and pace cloning
 
 from __future__ import annotations
 
+import gzip
+import pickle
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
 from .screen_pack import unpack_screens
+
+
+def save_runs(path: Path, data: Any) -> None:
+    """Pickle the runs; compressed if the name ends in .gz.
+
+    40,000 steps are about 1 GB of screens. Compression halves that but takes 30 s, too long for
+    the stores that the trainer saves at every checkpoint.
+    """
+    temporary = path.with_name(path.name + ".tmp")
+    if path.suffix == ".gz":
+        with gzip.open(temporary, "wb", compresslevel=1) as file:
+            pickle.dump(data, file, protocol=pickle.HIGHEST_PROTOCOL)
+    else:
+        with temporary.open("wb") as file:
+            pickle.dump(data, file, protocol=pickle.HIGHEST_PROTOCOL)
+    temporary.replace(path)
+
+
+def load_runs(path: Path) -> Any:
+    with gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb") as file:
+        return pickle.load(file)
 
 
 class OwnRunBuffer:
@@ -62,6 +86,12 @@ class OwnRunBuffer:
             else:
                 removed = self.episodes.popleft()
             self.samples -= len(removed["actions"])
+        self._index = None
+
+    def restore(self, episodes: list[dict[str, Any]]) -> None:
+        """Episodes saved from another store, with their pace and half."""
+        self.episodes = deque(episodes)
+        self.samples = sum(len(e["actions"]) for e in episodes)
         self._index = None
 
     def _add_mixed(self, episode: dict[str, Any]) -> None:

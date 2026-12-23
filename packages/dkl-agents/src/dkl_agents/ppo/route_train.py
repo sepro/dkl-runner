@@ -35,6 +35,7 @@ from collections import deque
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -43,11 +44,13 @@ from dkl_core import paths
 from dkl_core.observers import EpisodeLog
 from dkl_core.runs import finish_run, start_run
 
+from .examples import examples_file
 from .hard_spots import HazardMap, stalled
-from .own_runs import OwnRunBuffer
+from .own_runs import OwnRunBuffer, load_runs, save_runs
 from .pace import PaceMap
 from .route import load_or_build, route_path
 from .route_config import RoutePPOConfig, TeacherSettings
+from .sharp import sharp_actions
 
 if TYPE_CHECKING:
     from .teacher import Teacher
@@ -127,7 +130,11 @@ class EpisodeStats:
 DAMAGE = {"S01", "S02", "S03", "S04", "S08", "S13"}
 
 
-def eval_plan(config: RoutePPOConfig, checkpoint: int, count: int, deterministic: bool, envs: int):
+# Kinds of test runs: drawn from the policy, its most likely action, and a lower temperature.
+SAMPLED, TOP_CHOICE, SHARP = 0, 1, 2
+
+
+def eval_plan(config: RoutePPOConfig, checkpoint: int, count: int, kind: int, envs: int):
     """Episode specs, dealt round-robin to the eval workers.
 
     Seeds come from (checkpoint, run): every eval gets new start delays, and the same checkpoint
@@ -135,14 +142,14 @@ def eval_plan(config: RoutePPOConfig, checkpoint: int, count: int, deterministic
     change made many of the same 32 runs fail at one spot (ppo_route_jj_002, 25.75 to 26.25 M).
     """
     plans: list[list[dict[str, Any]]] = [[] for _ in range(envs)]
-    seeds = np.random.SeedSequence([config.ppo.seed, checkpoint, int(deterministic)])
+    seeds = np.random.SeedSequence([config.ppo.seed, checkpoint, int(kind)])
     run_seeds = seeds.generate_state(count).tolist()
     for i in range(count):
         plans[i % envs].append(
             {
-                "episode_id": checkpoint // 1000 * 100 + i + (50 if deterministic else 0),
+                "episode_id": checkpoint // 1000 * 100 + i + 50 * int(kind),
                 "checkpoint": checkpoint,
-                "individual_id": int(deterministic),
+                "individual_id": int(kind),
                 "seed": int(run_seeds[i]),
             }
         )
@@ -167,25 +174,29 @@ def evaluate(
     group_of = {worker: g for g, group in enumerate(groups) for worker in group.workers}
     results: list[list[dict[str, Any]]] = [[] for _ in groups]
     parts: list[list[Any]] = [[] for _ in groups]
-    for count, deterministic in (
-        (config.eval.stochastic, False),
-        (config.eval.deterministic, True),
+    for count, kind in (
+        (config.eval.stochastic, SAMPLED),
+        (config.eval.deterministic, TOP_CHOICE),
+        (config.eval.sharp, SHARP),
     ):
         if count <= 0:
             continue
         remaining = [0] * venv.num_envs
         for group in groups:
-            plans = eval_plan(config, checkpoint, count, deterministic, len(group.workers))
+            plans = eval_plan(config, checkpoint, count, kind, len(group.workers))
             for worker, plan in zip(group.workers, plans, strict=True):
                 venv.env_method("begin_eval", str(group.folder), plan, indices=[worker])
                 remaining[worker] = len(plan)
         observation = venv.reset()
         while any(remaining):
-            actions, _ = model.predict(observation, deterministic=deterministic)
+            if kind == SHARP:
+                actions = sharp_actions(model, observation, config.eval.sharp_temperature)
+            else:
+                actions, _ = model.predict(observation, deterministic=kind == TOP_CHOICE)
             observation, _, dones, infos = venv.step(actions)
             for i, done in enumerate(dones):
                 if done and infos[i].get("recorded") and remaining[i] > 0:
-                    summary = infos[i]["route"] | {"deterministic": deterministic}
+                    summary = infos[i]["route"] | {"kind": kind}
                     results[group_of[i]].append(summary)
                     remaining[i] -= 1
         for i, worker_parts in enumerate(venv.env_method("end_eval")):
@@ -196,8 +207,10 @@ def evaluate(
 
 
 def summarize_eval(results: list[dict[str, Any]]) -> dict[str, Any]:
-    stochastic = [r for r in results if not r["deterministic"]] or results
-    deterministic = [r for r in results if r["deterministic"]]
+    sharp = [r for r in results if r["kind"] == SHARP]
+    results = [r for r in results if r["kind"] != SHARP]  # their numbers keep their meaning
+    stochastic = [r for r in results if r["kind"] == SAMPLED] or results
+    deterministic = [r for r in results if r["kind"] == TOP_CHOICE]
     target = [r["level_frames"] for r in results if r["target"]]
     finished = [r["level_frames"] for r in results if r["finished"]]
     summary: dict[str, Any] = {
@@ -232,6 +245,18 @@ def summarize_eval(results: list[dict[str, Any]]) -> dict[str, Any]:
         summary["det_progress"] = deterministic[0]["progress"]
         summary["det_frames"] = deterministic[0]["level_frames"]
         summary["det_target"] = bool(deterministic[0]["target"])
+    if sharp:
+        done = [r["level_frames"] for r in sharp if r["target"]]
+        summary["sharp_runs"] = len(sharp)
+        summary["sharp_rate"] = float(np.mean([r["target"] for r in sharp]))
+        summary["sharp_progress"] = float(np.mean([r["progress"] for r in sharp]))
+        summary["sharp_progress_max"] = float(max(r["progress"] for r in sharp))
+        summary["sharp_best_frames"] = min(done) if done else None
+        summary["sharp_mean_frames"] = float(np.mean(done)) if done else None
+        for bit in range(3):
+            summary[f"sharp_room{bit}_rate"] = float(
+                np.mean([r["bonus_mask"] >> bit & 1 for r in sharp])
+            )
     return summary
 
 
@@ -289,7 +314,20 @@ class InterleavedBC:
         return max(0.0, s.interleave_weight * (1 - steps / s.interleave_until))
 
     def step(self, steps: int, logger, warm_start: bool = False) -> None:
-        """Cloning at hard spots; `warm_start`: the whole route, no own runs, more batches."""
+        """Cloning at hard spots; `warm_start`: the whole route, no own runs, more batches.
+
+        With bc.warm_keeps_hard_spots, a warm start also keeps the hard-spot pass: on level 4
+        (ppo_multi_002, 244 M) whole-route cloning alone lifted the level-start runs (furthest 2%
+        to 24%) but stopped the backwards practice at its hard spots, which the hard-spot pass
+        had moved (user, 13 Dec 2026).
+        """
+        if warm_start:
+            self._clone(steps, logger, warm_start=True)
+            if not self.settings.warm_keeps_hard_spots:
+                return
+        self._clone(steps, logger, warm_start=False)
+
+    def _clone(self, steps: int, logger, warm_start: bool) -> None:
         import torch
 
         weight = self.weight(steps)
@@ -346,7 +384,9 @@ class InterleavedBC:
             torch.nn.utils.clip_grad_norm_(policy.parameters(), self.model.max_grad_norm)
             policy.optimizer.step()
             losses.append(loss.item())
-        logger.record("bc/interleave_loss", float(np.mean(losses)))
+        logger.record(
+            "bc/warm_loss" if warm_start else "bc/interleave_loss", float(np.mean(losses))
+        )
         logger.record("bc/interleave_weight", weight)
         logger.record("bc/own_share_drawn", n_own / size)
 
@@ -519,6 +559,9 @@ def latest_checkpoint(folder: Path) -> Path | None:
     return checkpoints[-1] if checkpoints else None
 
 
+MIN_EXPLORED_LOG_PROB = -20.0
+
+
 def use_executed_actions(rollout: dict[str, Any], policy: Any) -> int:
     """Store the action a worker really played when it explored (RouteEnvSettings.explore_*).
 
@@ -541,7 +584,10 @@ def use_executed_actions(rollout: dict[str, Any], policy: Any) -> int:
         played = torch.as_tensor(np.asarray(actions).reshape(-1), device=log_probs.device)
         new = distribution.log_prob(played)
     for i in changed:
-        log_probs[i] = new[i]
+        # Floor: a very sure policy gave an explored action log-probabilities down to -365
+        # (level 7, 19 Dec). PPO's ratio exp(new - old) then overflowed and the update made
+        # every weight NaN. With the floor the ratio stays finite and the clip limits it.
+        log_probs[i] = torch.clamp(new[i], min=MIN_EXPLORED_LOG_PROB)
     return len(changed)
 
 
@@ -569,8 +615,11 @@ class LevelTrainer:
         teacher: TeacherSettings | None = None,
         warm_start_until: int = 0,
         imitate: bool | None = None,
+        examples: str | None = None,
     ) -> None:
         self.config = config
+        self.examples = examples
+        self.saving: Thread | None = None  # the running save of the own-run store
         # Clones from its own best runs: by default only a level without a teacher.
         self.imitates = teacher is None if imitate is None else imitate
         self.name = config.level_name
@@ -605,6 +654,7 @@ class LevelTrainer:
         suffix = f"_{self.name}" if self.name else ""
         self.hazard_file = self.folder / f"hard_spots{suffix}.json"
         self.arrival_file = self.folder / f"hard_spots{suffix}_arrival.json"
+        self.store_file = self.folder / f"own_runs{suffix}.pkl"
         targeted = config.starts.targeted
         self.targeted = targeted.mode == "on" or (
             targeted.mode == "after_stall" and bool(saved.get("targeted", False))
@@ -615,11 +665,16 @@ class LevelTrainer:
         self.eval.folder.mkdir(parents=True, exist_ok=True)
         # Eval 100% rates of this run so far: the stall test of TargetedPractice.
         self.eval_rates: list[float] = []
+        # Tests of this trainer start only, for the stall watchdog: a restart (usually after a
+        # change made for a stall, as level 7's practice focus on 18 Dec) gets a full window.
+        # With the older tests loaded, the first test after a resume would stop the run again.
+        self.eval_rows: list[dict[str, Any]] = []
         eval_file = self.eval.folder / "eval.jsonl"
         if eval_file.exists():
             for line in eval_file.read_text().splitlines():
                 if line.strip():
-                    self.eval_rates.append(float(json.loads(line)["target_rate"]))
+                    row = json.loads(line)
+                    self.eval_rates.append(float(row["target_rate"]))
         level_file = paths.run_dir(config.route.archive_run) / "level.json"
         if self.name and level_file.exists():  # main map and panels for the movie tool
             shutil.copy(level_file, self.eval.folder / "level.json")
@@ -673,6 +728,7 @@ class LevelTrainer:
                 config.own_runs.keep,
                 self.pace_of,
             )
+            self.fill_store(resumed)
         # "is not None": the buffer has __len__, so an empty one is falsy (SIL never ran,
         # 32.5-38.25 M).
         if config.sil.enabled and self.own_buffer is not None:
@@ -706,6 +762,37 @@ class LevelTrainer:
                 self.reference_frames,
             )
 
+    def fill_store(self, resumed: bool) -> None:
+        """The store of the last checkpoint, and the example runs it does not have yet.
+
+        A restart emptied the store before 22 Dec 2026: the teacher and the cloning lost their
+        full runs until the policy had made new ones.
+        """
+        assert self.own_buffer is not None
+        loaded = None
+        if resumed and self.store_file.exists():
+            saved = load_runs(self.store_file)
+            loaded = saved["examples"]
+            self.own_buffer.restore(saved["episodes"])
+        if self.examples is not None and self.examples != loaded:
+            for episode in load_runs(examples_file(self.examples)):
+                self.own_buffer.add(episode)
+        if len(self.own_buffer):
+            print(
+                f"{self.label()}own-run store: {len(self.own_buffer.episodes)} runs, "
+                f"{len(self.own_buffer)} steps"
+            )
+
+    def save_store(self) -> None:
+        if self.own_buffer is None:
+            return
+        saved = {"examples": self.examples, "episodes": list(self.own_buffer.episodes)}
+        # In the background: about 1 GB per level (8 s). A stop halfway keeps the previous file.
+        if self.saving is not None:
+            self.saving.join()
+        self.saving = Thread(target=save_runs, args=(self.store_file, saved))
+        self.saving.start()
+
     def add_episode(self, summary: dict[str, Any], steps: int, venv) -> None:
         self.stats.rows.append(summary)
         self.hazard.add(summary)
@@ -727,6 +814,9 @@ class LevelTrainer:
             added = 0
             for worker in venv.env_method("pop_successes", indices=self.workers):
                 for episode in worker:
+                    first = max(int(episode["waypoints"][0]), 0)
+                    if 1 - first / self.n_waypoints < self.config.own_runs.min_cover:
+                        continue
                     self.own_buffer.add(episode)
                     added += 1
             logger.record("own_runs/added", added)
@@ -798,8 +888,10 @@ class LevelTrainer:
             self.targeted = True
             print(f"step {step:>10,}  {self.label()}stalled: targeted practice on", flush=True)
         frontier = self.curriculum.frontier
+        row = {"step": step, "frontier": frontier} | summary
+        self.eval_rows.append(row)
         with (self.eval.folder / "eval.jsonl").open("a") as file:
-            file.write(json.dumps({"step": step, "frontier": frontier} | summary) + "\n")
+            file.write(json.dumps(row) + "\n")
         best = summary["best_target_frames"]
         print(
             f"step {step:>10,}  {self.label()}eval: target {summary['target_rate']:.2f}  "
@@ -808,6 +900,36 @@ class LevelTrainer:
             f"{best if best is not None else '-'}  frontier {frontier}",
             flush=True,
         )
+
+
+def steps_since_improvement(rows: list[dict[str, Any]], gain: float) -> int:
+    """Steps from the last test that improved to the latest test.
+
+    Improved: progress_mean or target_rate at least `gain` above its value at the last
+    improvement, or the backwards-practice frontier lower (nearer the level start) than ever.
+    The bar is measured from the last improvement, not from the best test so far: a steady
+    climb in small steps (level 7, 19 Dec: 0.033 to 0.083 in 3 M steps, under 0.02 per test)
+    is progress. The first test counts as an improvement, so a new run gets the full window.
+    """
+    if not rows:
+        return 0
+    anchor_progress = anchor_target = -1.0
+    best_frontier = None
+    last = rows[0]["step"]
+    for row in rows:
+        frontier = row.get("frontier")
+        better = (
+            row["progress_mean"] >= anchor_progress + gain
+            or row["target_rate"] >= anchor_target + gain
+            or (frontier is not None and (best_frontier is None or frontier < best_frontier))
+        )
+        if better:
+            last = row["step"]
+            anchor_progress = max(anchor_progress, row["progress_mean"])
+            anchor_target = max(anchor_target, row["target_rate"])
+        if frontier is not None:
+            best_frontier = frontier if best_frontier is None else min(best_frontier, frontier)
+    return rows[-1]["step"] - last
 
 
 def level_trainers(config: RoutePPOConfig, saved: dict[str, Any]) -> list[LevelTrainer]:
@@ -828,6 +950,7 @@ def level_trainers(config: RoutePPOConfig, saved: dict[str, Any]) -> list[LevelT
                 task.teacher,
                 task.warm_start_until,
                 task.imitate,
+                task.examples,
             )
         )
         first += task.envs
@@ -964,6 +1087,7 @@ def main() -> None:
             self.imitating = [t for t in trainers if t.imitates] or trainers
             self.updates_seen = model._n_updates  # epochs done: fewer than n_epochs = a brake
             self.brakes = 0
+            self.stalled = False  # set by the stall watchdog (eval.stall_stop_steps)
 
         def _on_step(self) -> bool:
             use_executed_actions(self.locals, model.policy)
@@ -978,7 +1102,7 @@ def main() -> None:
             if self.num_timesteps >= self.next_eval:
                 self._checkpoint_and_eval()
                 self.next_eval += config.eval.interval
-            return True
+            return not self.stalled  # False ends model.learn (stall watchdog)
 
         def _on_rollout_end(self) -> None:
             # Runs before the PPO update of this rollout (OnPolicyAlgorithm.learn). The levels take
@@ -1024,6 +1148,7 @@ def main() -> None:
             for trainer in trainers:
                 trainer.hazard.save(trainer.hazard_file)
                 trainer.arrival.save(trainer.arrival_file)
+                trainer.save_store()
             states = {str(trainer.name): trainer.state() for trainer in trainers}
             levels = {"levels": states} if config.levels else trainers[0].state()
             state_file.write_text(json.dumps({"steps": step} | levels))
@@ -1032,6 +1157,18 @@ def main() -> None:
             for trainer, summary in zip(trainers, summaries, strict=True):
                 trainer.record_eval(summary, step, ScopedLogger(self.logger, trainer.name))
             print(f"step {step:>10,}  evals took {time.time() - began:.0f} s", flush=True)
+            watch = config.eval.stall_stop_steps
+            if watch is not None:
+                idle = [
+                    steps_since_improvement(t.eval_rows, config.eval.stall_gain) for t in trainers
+                ]
+                if min(idle) >= watch:
+                    note = {"step": step, "idle_steps": idle, "levels": [t.name for t in trainers]}
+                    (folder / "STALLED").write_text(json.dumps(note))
+                    (folder / "STOP").touch()
+                    print(f"step {step:>10,}  STALLED: no level improved for {min(idle):,} steps"
+                          " (eval.stall_stop_steps): stop", flush=True)  # fmt: skip
+                    self.stalled = True
 
     remaining = settings.total_steps - model.num_timesteps
     if remaining > 0:

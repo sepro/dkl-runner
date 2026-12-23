@@ -12,6 +12,12 @@ members = ["packages/*"]
 dkl-core = { workspace = true }
 dkl-agents = { workspace = true }
 dkl-movie = { workspace = true }
+torch = [{ index = "pytorch-cpu", group = "cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [
@@ -21,10 +27,16 @@ dev = [
   "pre-commit>=4",
   "marimo>=0.10",
 ]
+# PPO needs torch, Stable-Baselines3 and tensorboard. "gpu" is a default group, so a plain
+# `uv sync --all-packages` (and `uv run`) installs it: torch from PyPI, whose Linux wheel is the
+# CUDA build (2.15: CUDA 13.2). "cpu" (the CPU-only wheel) is discouraged: only for a machine
+# without an NVIDIA GPU, with `uv sync --all-packages --no-group gpu --group cpu`.
+gpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
+cpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
 
 [tool.uv]
-# The torch extras live in dkl-agents; repeat the conflict here so the root resolves cleanly.
-conflicts = [[{ package = "dkl-agents", extra = "cpu" }, { package = "dkl-agents", extra = "gpu" }]]
+default-groups = ["dev", "gpu"]
+conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
 
 [tool.ruff]
 line-length = 100

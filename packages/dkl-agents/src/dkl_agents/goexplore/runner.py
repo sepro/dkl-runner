@@ -25,8 +25,10 @@ from dkl_core.capture.render import (
 )
 from dkl_core.emu import DKLEmulator
 from dkl_core.env.actions import TAPPED_A, buttons_at
+from dkl_core.tools.explore import list_objects
 
-from .config import CellConfig, LevelConfig
+from .climb import NO_MEMORY, ClimbRules, Memory
+from .config import CellConfig, LevelConfig, in_forbidden_area
 
 Gene = tuple[int, int]  # (action ID, hold frames)
 
@@ -65,6 +67,7 @@ class Arrival:
     frames: int  # level frames at arrival
     genes: list[Gene]  # from the level start; the last gene is cut at the arrival frame
     state: bytes  # zlib-compressed save state
+    climb: Memory = NO_MEMORY  # what the climb rules know at this frame (climb.ClimbRules)
 
 
 @dataclass
@@ -100,6 +103,11 @@ class Runner:
         self.bonus_maps: dict[int, int] = dict(level.bonus_maps)
         self.room_floors: dict[int, float] = {}  # map ID -> world y of the bottom of the room
         self.rom = np.frombuffer(self.emulator.rom.read_bytes(), np.uint8)
+        self.climb = ClimbRules(
+            level.no_bounce_on,
+            level.max_descent,
+            lambda: list_objects(self.emulator),
+        )
 
     # --- emulator helpers ---------------------------------------------------------------
 
@@ -179,6 +187,7 @@ class Runner:
         stop_at_budget: bool = True,
         on_frame: Callable[[int], None] | None = None,
         record_arrivals: bool = True,
+        start_climb: Memory = NO_MEMORY,
     ) -> RunResult:
         """Play `genes` from an archive entry (or from the level start if start_state is None).
 
@@ -192,6 +201,8 @@ class Runner:
         """
         self.load(start_state if start_state is not None else self.start_state)
         allowed = {self.level.main_map, *self.bonus_maps}
+        self.climb.reset(start_climb)
+        letters_seen = self.letters()
         lives, kong = self.read("lives"), self.read("active_kong")
         partner = self.read("partner_present")
         mask = start_mask
@@ -221,10 +232,16 @@ class Runner:
                 if on_frame is not None:
                     on_frame(frames)
                 map_id, state = self.read("location"), self.read("player_state")
+                if self.level.room_needs_letters:
+                    # OR: the byte reads 0 for some frames at a room transition.
+                    letters_seen |= self.letters()
 
                 stop = self._stop(
-                    map_id, state, previous_map, previous_state, allowed, lives, kong, partner
-                )
+                    map_id, state, previous_map, previous_state, allowed, lives, kong, partner,
+                    mask,
+                )  # fmt: skip
+                if self.climb.active and not stop:
+                    stop = self.climb.check(state, *self.position(), map_id == self.level.main_map)
                 if map_id != self.level.main_map:
                     room_y = self.position()[1]
                     # Read the room's size on every room frame until it is known: a run can start
@@ -242,6 +259,9 @@ class Runner:
                     if previous_map in self.bonus_maps:
                         if not fell:
                             mask |= 1 << self.bonus_maps[previous_map]
+                            needed = self.level.room_needs_letters.get(previous_map, 0)
+                            if needed & ~letters_seen and not stop:
+                                stop = "S17"  # a letter of this room or below it is missing
                         elif self.level.room_fall_ends_run and not stop:
                             stop = "S13"  # fell out of a bonus room
                     elif not stop:
@@ -265,7 +285,11 @@ class Runner:
                     if record_arrivals and frames < best_frames.get(key, 1 << 30):
                         result.arrivals.append(
                             Arrival(
-                                key, frames, [*played, (action, step + 1)], compress(self.save())
+                                key,
+                                frames,
+                                [*played, (action, step + 1)],
+                                compress(self.save()),
+                                self.climb.memory(),
                             )
                         )
                 elif frames - last_new_cell >= self.no_new_cell_frames:
@@ -283,6 +307,7 @@ class Runner:
         lives: int,
         kong: int,
         partner: int,
+        mask: int = 0,
     ) -> str | None:
         if state == FINISHING:
             return "S05"
@@ -296,6 +321,10 @@ class Runner:
             return "S02"
         if map_id not in allowed and not self.level.discover_bonus_maps:
             return "S08"
+        if map_id == self.level.main_map and self.level.forbidden_areas:
+            x, y = self.position()
+            if in_forbidden_area(self.level.forbidden_areas, x, y, mask):
+                return "S14"  # a forbidden area (LevelConfig.forbidden_areas)
         # Spec O04: a Rambi hit was not observed; until then, losing Rambi on the main map
         # counts as a hit. The wall entry changes the map on the same frame, so it is not hit.
         if (

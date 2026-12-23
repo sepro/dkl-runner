@@ -1,0 +1,45 @@
+# Level 5 (Rope Ravine, map 0x0A): Go-Explore for the 3 bonus rooms (user, 15 Dec 2026) and all KONG letters,
+# with the 100% rules from level 4 (room falls fail the room and end the run; a finish counts only with every
+# known room and letter). Bonus rooms are found by discovery (each new map gets a bit when first reached).
+# Seeded from the GA route (ga_l5_001). Done when a finish has all 3 rooms and all 4 letters (user plan):
+# then a level 5 specialist (CLAUDE.md "Level 5 route").
+# Start: uv run dkl-train-goexplore configs/goexplore/level5.yaml
+experiment_id: goexplore_l5_001
+seed: 5
+workers: 14
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 100000
+
+level:
+  save_state: l5_start_dk_partner
+  main_map: 0x0A
+  bonus_maps: {}
+  discover_bonus_maps: true
+  fall_fails_room: true
+  room_fall_ends_run: true
+  require_all_rooms: true
+  require_all_letters: true
+
+cell: {width: 32, height: 32}
+
+explore:
+  actions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  budget_genes: 50
+  hold_min: 1
+  hold_max: 24
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 8.0
+  letter_weight: 2.0
+  room_weight: 20.0
+  seen_power: 0.5
+  room_share: 0.4
+  animal_weight: 4.0
+
+seed_route:
+  ga_population: ga_l5_001

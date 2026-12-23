@@ -1,0 +1,1059 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teaching DKL to AI</title>
+<meta name="description" content="A plain-language guide to how this project trains AI agents to play Donkey Kong Land: the game setup, the genetic algorithm, Go-Explore and PPO, with clips from real training runs.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+  /* Layout: one comfortable reading column (about 68 characters) with media allowed to run wider.
+     On wide screens a sticky contents rail sits on the left. Colours: Game Boy greens. */
+  :root {
+    --bg: #f4f6ec; --panel: #e8eedb; --panel-2: #dde6cb; --fg: #1b2615; --muted: #56634c; --line: #c6d1b2;
+    --accent: #306230; --accent-2: #7d9c0c; --link: #2d5f8a; --warn: #a8481f; --ok: #2f7d3a;
+    --ga: #c2571a; --ge: #2d6fa8; --ppo: #7a3fa0;
+    --code-bg: #e1e8d0;
+    --display: "Space Grotesk", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #10170e; --panel: #182217; --panel-2: #1f2b1d; --fg: #e1e9d2; --muted: #9eab90; --line: #2d3b2a;
+    --accent: #9bbc0f; --accent-2: #b6d23a; --link: #8cc4f0; --warn: #f0965f; --ok: #7fd08a;
+    --ga: #f0955a; --ge: #6fb0ea; --ppo: #c39be0; --code-bg: #1d281b; color-scheme: dark; } }
+  :root[data-theme="dark"] {
+    --bg: #10170e; --panel: #182217; --panel-2: #1f2b1d; --fg: #e1e9d2; --muted: #9eab90; --line: #2d3b2a;
+    --accent: #9bbc0f; --accent-2: #b6d23a; --link: #8cc4f0; --warn: #f0965f; --ok: #7fd08a;
+    --ga: #f0955a; --ge: #6fb0ea; --ppo: #c39be0; --code-bg: #1d281b; color-scheme: dark; }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 20px; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 17px; line-height: 1.65; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  img, video { max-width: 100%; display: block; }
+  code, .mono { font-family: var(--mono); font-size: .86em; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+
+  .shell { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 1240px; margin: 0 auto;
+           padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+  @media (min-width: 1180px) { .shell { grid-template-columns: 230px minmax(0, 1fr); gap: 48px; } }
+  .rail { display: none; }
+  @media (min-width: 1180px) {
+    .rail { display: block; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 28px 0; font-size: 14px; }
+    .rail a { display: block; color: var(--muted); text-decoration: none; padding: 4px 10px; border-left: 2px solid var(--line); }
+    .rail a:hover { color: var(--fg); }
+    .rail a.on { color: var(--fg); border-left-color: var(--accent); font-weight: 600; }
+    .rail .rail-title { font-family: var(--display); font-weight: 600; color: var(--fg); margin: 0 0 8px 12px; }
+  }
+  main { min-width: 0; max-width: 880px; padding: 36px 0 80px; }
+  .prose > p, .prose > ul, .prose > ol, .prose > h3 { max-width: 68ch; }
+
+  h1, h2, h3 { font-family: var(--display); line-height: 1.2; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 6vw, 52px); margin: 6px 0 12px; letter-spacing: -.01em; }
+  h2 { font-size: clamp(25px, 3.6vw, 33px); margin: 0 0 6px; }
+  h3 { font-size: 21px; margin: 34px 0 6px; }
+  section.chapter { padding-top: 56px; margin-top: 56px; border-top: 1px solid var(--line); }
+  .kicker { font-family: var(--mono); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  .lede { font-size: 19px; color: var(--muted); max-width: 62ch; margin: 0 0 18px; }
+  .muted { color: var(--muted); }
+
+  /* Hero */
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--muted); font-size: 14px; margin-bottom: 22px; }
+  .theme-btn { font: inherit; font-size: 13px; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 2px 12px; cursor: pointer; }
+
+  /* Index */
+  .index { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); margin: 22px 0 8px; padding: 0; list-style: none; counter-reset: idx; }
+  .index a { display: block; height: 100%; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; text-decoration: none; color: var(--fg); }
+  .index a:hover { border-color: var(--accent); }
+  .index b { font-family: var(--display); font-size: 16px; display: block; }
+  .index b::before { content: attr(data-n) "  "; color: var(--accent); font-family: var(--mono); font-size: 13px; }
+  .index span { color: var(--muted); font-size: 14px; line-height: 1.45; display: block; margin-top: 3px; }
+
+  /* Media */
+  figure { margin: 22px 0; }
+  figure video, figure img { width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #000; }
+  figure img.light { background: #fff; }
+  figure.narrow { max-width: 480px; }
+  figcaption { font-size: 14px; color: var(--muted); margin-top: 8px; max-width: 72ch; line-height: 1.5; }
+  figcaption b { color: var(--fg); }
+  .pair { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+  .pair figure { margin: 0; }
+
+  /* Boxes */
+  .box { border: 1px solid var(--line); border-left: 5px solid var(--accent); background: var(--panel); border-radius: 10px; padding: 14px 18px; margin: 22px 0; max-width: 76ch; }
+  .box > :first-child { margin-top: 0; } .box > :last-child { margin-bottom: 0; }
+  .box .tag { font-family: var(--mono); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); display: block; margin-bottom: 4px; }
+  .box.example { border-left-color: var(--link); } .box.example .tag { color: var(--link); }
+  .box.idea { border-left-color: var(--accent-2); } .box.idea .tag { color: var(--accent-2); }
+  .box.warn { border-left-color: var(--warn); } .box.warn .tag { color: var(--warn); }
+  .box.ga { border-left-color: var(--ga); } .box.ga .tag { color: var(--ga); }
+  .box.ge { border-left-color: var(--ge); } .box.ge .tag { color: var(--ge); }
+  .box.ppo { border-left-color: var(--ppo); } .box.ppo .tag { color: var(--ppo); }
+  .box p { margin: 6px 0; }
+  .box ul, .box ol { margin: 6px 0; padding-left: 22px; }
+
+  /* Cards (grid of small ideas) */
+  .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin: 18px 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; font-size: 15.5px; line-height: 1.55; }
+  .card h4 { font-family: var(--display); font-size: 17px; margin: 0 0 4px; }
+  .card .ev { display: block; margin-top: 8px; font-size: 13.5px; color: var(--muted); }
+  .card .ev b { color: var(--ok); }
+
+  /* Pipeline */
+  .pipeline { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 22px 0; }
+  .step { position: relative; padding: 14px 16px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); border-top: 5px solid var(--c, var(--accent)); }
+  .step b { font-family: var(--display); font-size: 17px; display: block; }
+  .step span { font-size: 14.5px; color: var(--muted); line-height: 1.45; display: block; margin-top: 4px; }
+  .step .out { margin-top: 8px; font-family: var(--mono); font-size: 12px; color: var(--c, var(--accent)); }
+
+  /* Tables */
+  .scroll { overflow-x: auto; margin: 18px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-family: var(--display); font-weight: 600; background: var(--panel); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+
+  /* Big numbers */
+  .stats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin: 22px 0; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .stat .v { font-family: var(--mono); font-size: 28px; color: var(--accent); line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat .l { font-size: 13.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+
+  /* Charts */
+  .chart { position: relative; margin: 20px 0 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 12px 6px; }
+  .chart h4 { margin: 2px 4px 2px; font-family: var(--display); font-size: 16px; }
+  .chart .sub { margin: 0 4px 6px; font-size: 13.5px; color: var(--muted); }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart svg text { font-family: var(--body); font-size: 12px; fill: var(--muted); }
+  .chart .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--muted); margin: 4px 4px 6px; }
+  .chart .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .tip { position: absolute; pointer-events: none; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font-size: 12.5px; white-space: nowrap; opacity: 0; transition: opacity .1s; font-variant-numeric: tabular-nums; z-index: 2; }
+
+  /* Interactive widgets */
+  .widget { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 22px 0; }
+  .widget h4 { font-family: var(--display); font-size: 17px; margin: 0 0 4px; }
+  .widget label { font-size: 14.5px; display: block; margin-top: 10px; }
+  .widget input[type=range] { width: 100%; accent-color: var(--accent); }
+  .widget .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .widget button { font: inherit; font-size: 14px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+  .widget button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel-2); font-weight: 600; }
+  .readout { font-family: var(--mono); font-size: 14px; margin-top: 10px; line-height: 1.7; }
+  .readout b { color: var(--accent); }
+  .bars { display: grid; gap: 6px; margin-top: 10px; }
+  .bar { display: grid; grid-template-columns: 150px 1fr 60px; gap: 10px; align-items: center; font-size: 14px; }
+  .bar .track { height: 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--ge); transition: width .25s; }
+  .bar .pct { font-family: var(--mono); font-size: 13px; text-align: right; }
+  @media (max-width: 520px) { .bar { grid-template-columns: 105px 1fr 48px; font-size: 13px; } }
+
+  .genes { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0; }
+  .gene { font-family: var(--mono); font-size: 12.5px; padding: 3px 7px; border-radius: 5px; background: var(--bg); border: 1px solid var(--line); white-space: nowrap; }
+  .gene.hot { border-color: var(--ga); color: var(--ga); }
+  .gene.mut { background: var(--ga); color: var(--bg); border-color: var(--ga); }
+  .gene.from-b { border-color: var(--ge); color: var(--ge); }
+
+  dl.gloss { display: grid; grid-template-columns: minmax(130px, max-content) 1fr; gap: 8px 18px; max-width: 80ch; }
+  dl.gloss dt { font-weight: 600; }
+  dl.gloss dd { margin: 0; color: var(--muted); }
+  @media (max-width: 560px) { dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 10px; } }
+
+  ol.sources { padding-left: 22px; max-width: 80ch; }
+  ol.sources li { margin-bottom: 10px; }
+  ol.sources .why { display: block; color: var(--muted); font-size: 14.5px; }
+  .back { font-size: 13px; margin-top: 18px; display: inline-block; }
+  footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="shell">
+
+<nav class="rail" aria-label="Contents">
+  <p class="rail-title">Contents</p>
+  <a href="#big-picture">1. The big picture</a>
+  <a href="#playground">2. The game as a lab</a>
+  <a href="#two-agents">3. Two kinds of players</a>
+  <a href="#ga">4. Genetic algorithm</a>
+  <a href="#go-explore">5. Go-Explore</a>
+  <a href="#why-ppo">6. Why a route is not enough</a>
+  <a href="#rl">7. Reinforcement learning</a>
+  <a href="#ppo">8. PPO step by step</a>
+  <a href="#tricks">9. Training tricks</a>
+  <a href="#multi">10. One brain, many levels</a>
+  <a href="#measure">11. How we measure</a>
+  <a href="#now">12. Status and final exam</a>
+  <a href="#glossary">13. Glossary</a>
+  <a href="#sources">14. Sources</a>
+</nav>
+
+<main>
+<header id="top">
+  <div class="kicker">DKL AI · a guide for curious readers</div>
+  <h1>How we teach a computer to play Donkey Kong Land</h1>
+  <p class="lede">This project trains AI agents to play a Game Boy platform game from 1995. This guide explains every part of the training in plain words, with examples, interactive toys and clips from our real training runs.</p>
+  <div class="hero-meta">
+    <span>Written 12 December 2026</span><span>Reading time about 35 minutes</span>
+    <button class="theme-btn" id="themeBtn" type="button">Switch light / dark</button>
+  </div>
+  <figure>
+    <video data-auto muted loop playsinline preload="metadata" poster="media/hero_records.jpg" src="media/hero_records.mp4"></video>
+    <figcaption><b>Every speed record of the training, racing each other.</b> Each coloured ghost is the same AI at a different moment of its training (2.75 M to 47.25 M practice steps). Older versions (orange and red) are slower; the newest versions (dark green) lead. All of them finish level 1 with every secret.</figcaption>
+  </figure>
+</header>
+
+<section aria-labelledby="index-title">
+  <h2 id="index-title">Index</h2>
+  <p class="muted">Each chapter is short. Jump to any part, or read from top to bottom. Every chapter ends with a link back here.</p>
+  <ol class="index">
+    <li><a href="#big-picture"><b data-n="01">The big picture</b><span>What we want, and the three methods in one diagram.</span></a></li>
+    <li><a href="#playground"><b data-n="02">The game as a lab</b><span>Emulator, save states, buttons, and what a "100% run" is.</span></a></li>
+    <li><a href="#two-agents"><b data-n="03">Two kinds of players</b><span>A memorised dance against a dancer who listens to the music.</span></a></li>
+    <li><a href="#ga"><b data-n="04">Genetic algorithm (GA)</b><span>Evolution with button presses: fitness, selection, crossover, mutation.</span></a></li>
+    <li><a href="#go-explore"><b data-n="05">Go-Explore</b><span>Remember every place, go back, explore further. It found all secrets.</span></a></li>
+    <li><a href="#why-ppo"><b data-n="06">Why a route is not enough</b><span>A route is brittle. We need a player that sees and reacts.</span></a></li>
+    <li><a href="#rl"><b data-n="07">Reinforcement learning</b><span>Rewards, the neural network, and what the AI sees.</span></a></li>
+    <li><a href="#ppo"><b data-n="08">PPO step by step</b><span>Play, score, improve a little, repeat. With a clipping toy.</span></a></li>
+    <li><a href="#tricks"><b data-n="09">Training tricks</b><span>Waypoints, reverse curriculum, hard spots, self-imitation and more.</span></a></li>
+    <li><a href="#multi"><b data-n="10">One brain, many levels</b><span>Forgetting, frozen teachers and the level 3 specialist.</span></a></li>
+    <li><a href="#measure"><b data-n="11">How we measure</b><span>Tests, races and race movies.</span></a></li>
+    <li><a href="#now"><b data-n="12">Status and final exam</b><span>Where we are now, and the level the AI must never see.</span></a></li>
+    <li><a href="#glossary"><b data-n="13">Glossary</b><span>All the jargon on one page.</span></a></li>
+    <li><a href="#sources"><b data-n="14">Sources</b><span>Papers and documentation, all links checked.</span></a></li>
+  </ol>
+</section>
+
+<!-- ============================================================ 1 -->
+<section class="chapter prose" id="big-picture">
+  <div class="kicker">Chapter 1</div>
+  <h2>The big picture</h2>
+  <p class="lede">We want a computer program that plays Donkey Kong Land well, and in the end plays a level it has never seen.</p>
+
+  <p><a href="https://en.wikipedia.org/wiki/Donkey_Kong_Land">Donkey Kong Land</a> is a side-scrolling platform game for the <a href="https://en.wikipedia.org/wiki/Game_Boy">Game Boy</a>. You run, jump, swing on ropes and ride animals. Enemies hit you, and pits swallow you. Each level hides secrets: <b>bonus rooms</b> and the four letters <b>K, O, N, G</b>.</p>
+
+  <p>Nobody tells the computer how to play. It must find out by trial and error. We use three methods, one after the other. Each method uses what the method before it found.</p>
+
+  <div class="pipeline">
+    <div class="step" style="--c: var(--ga)"><b>1 · Genetic algorithm</b><span>Breeds lists of button presses. The good lists get children.</span><div class="out">→ a first way to the exit</div></div>
+    <div class="step" style="--c: var(--ge)"><b>2 · Go-Explore</b><span>Maps the whole level, finds every secret and makes the route faster.</span><div class="out">→ a perfect "100%" route</div></div>
+    <div class="step" style="--c: var(--ppo)"><b>3 · PPO</b><span>Trains a neural network that looks at the screen and decides each move.</span><div class="out">→ a real player</div></div>
+    <div class="step" style="--c: var(--accent)"><b>4 · Final exam</b><span>The player tries level 8, Congo Carnage, which it never saw in training.</span><div class="out">→ does it generalise?</div></div>
+  </div>
+
+  <div class="box idea"><span class="tag">Key idea</span>
+    <p>The first two methods are <b>search</b>: they find <em>one</em> good list of button presses for <em>one</em> level. The third method is <b>learning</b>: it makes a <em>player</em> that can handle surprises. The search results are the teaching material for the learner.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 2 -->
+<section class="chapter prose" id="playground">
+  <div class="kicker">Chapter 2</div>
+  <h2>The game as a laboratory</h2>
+  <p class="lede">Before any AI can learn, we must turn a 1995 cartridge game into a controllable, repeatable experiment.</p>
+
+  <h3>An emulator: a Game Boy inside the computer</h3>
+  <p>We run the game in <a href="https://github.com/Baekalfen/PyBoy">PyBoy</a>, a Game Boy emulator written in Python. An emulator is a program that behaves exactly like the original hardware. Our code can press buttons, advance the game one frame at a time and read the memory of the console.</p>
+  <p>The Game Boy draws 60 pictures (<b>frames</b>) per second. All times in this guide are game frames: 60 frames are one second of play. Without the screen to draw, the emulator runs much faster than a real Game Boy. That speed lets us play millions of attempts.</p>
+
+  <div class="pair">
+    <figure class="narrow">
+      <video data-auto muted loop playsinline preload="metadata" poster="media/level4_route_emulator.jpg" src="media/level4_route_emulator.mp4"></video>
+      <figcaption><b>The raw game, as the emulator plays it</b> (level 4, Deck Trek). The text on top is read from the console's memory: time, position, held keys (<code>keys</code>), letters and bonus rooms.</figcaption>
+    </figure>
+    <div>
+      <div class="box"><span class="tag">How we read the game</span>
+        <p>The game keeps its state in memory (RAM). We found where it stores things like the Kong's position, the KONG letters, the lives and the current room. All these addresses are listed in one file, <code>memory_map.yaml</code>, each with a proof of how it was checked.</p>
+        <p>Example: the player's X position is at memory address <code>0xC603</code>. The letters are four bits of <code>0xC77B</code>.</p>
+      </div>
+      <div class="box warn"><span class="tag">Rule: same inputs, same result</span>
+        <p>A <b>save state</b> is a snapshot of the whole console. If we load the same save state and press the same buttons in the same frames, the game does exactly the same thing. We call this <b>determinism</b>. The search methods depend on it completely.</p>
+      </div>
+    </div>
+  </div>
+
+  <figure>
+    <img class="light" src="media/level1_map.png" alt="The full map of level 1, Jungle Jaunt, as one long grey image" loading="lazy">
+    <figcaption><b>All of level 1 in one picture</b> (3968 × 448 pixels, shown at half size). The Game Boy only ever shows a 160 × 144 window of this. We rebuilt the full map from the game's memory and graphics, so the movies in this guide can draw many runs on the whole level at once.</figcaption>
+  </figure>
+
+  <h3>Buttons become "actions"</h3>
+  <p>The AI does not press single buttons. It picks one <b>action</b> from a fixed menu of button combinations. START and SELECT are never in the menu. There are 21 actions. Some examples:</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Action</th><th>Buttons</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td>0</td><td>none</td><td>Wait</td></tr>
+      <tr><td>2</td><td>Right + B</td><td>Run right</td></tr>
+      <tr><td>4</td><td>Right + B + A</td><td>Running jump to the right</td></tr>
+      <tr><td>10</td><td>Up</td><td>Climb a rope or a net</td></tr>
+      <tr><td>18</td><td>Right + A, A tapped</td><td>Flap repeatedly, needed for the ostrich Expresso</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>What counts as a perfect run</h3>
+  <p>We aim for a <b>100% run</b>: the Kong enters and completes every bonus room, collects K, O, N and G, and reaches the exit <em>without being hit once</em>. A run stops as soon as one of these things happens:</p>
+  <div class="cards">
+    <div class="card"><h4>Hit</h4>An enemy hits the Kong, or the Kong falls into a pit. The run fails.</div>
+    <div class="card"><h4>Stuck</h4>No progress for 5 to 10 seconds. The run fails.</div>
+    <div class="card"><h4>Fell out of a room</h4>A fall out of a bonus room ends the run: the secret is lost.</div>
+    <div class="card"><h4>Exit</h4>The level is done. It is a 100% run only if all secrets are collected.</div>
+  </div>
+
+  <div class="scroll"><table>
+    <thead><tr><th>Level</th><th>Name</th><th>Bonus rooms</th><th class="num">Best route found</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Jungle Jaunt</td><td>2 (a hidden rope, a wall Rambi the rhino breaks)</td><td class="num">48.8 s</td></tr>
+      <tr><td>2</td><td>Freezing Fun</td><td>1</td><td class="num">65.7 s</td></tr>
+      <tr><td>3</td><td>Simian Swing</td><td>2</td><td class="num">48.9 s</td></tr>
+      <tr><td>4</td><td>Deck Trek (vertical)</td><td>2 (one with Expresso the ostrich)</td><td class="num">136.5 s</td></tr>
+    </tbody>
+  </table></div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 3 -->
+<section class="chapter prose" id="two-agents">
+  <div class="kicker">Chapter 3</div>
+  <h2>Two kinds of players</h2>
+  <p class="lede">There are two very different ways to "play" a level. This difference explains why we need three methods.</p>
+
+  <div class="pair">
+    <div class="box ga"><span class="tag">Open loop · GA and Go-Explore</span>
+      <p>The player is a <b>fixed list of button presses</b>, like a piano roll or a memorised dance. It never looks at the screen.</p>
+      <p>It works only because the game is deterministic: the same list always gives the same run.</p>
+      <p class="mono">[(run right, 12 frames), (jump, 9 frames), (wait, 3 frames), …]</p>
+    </div>
+    <div class="box ppo"><span class="tag">Closed loop · PPO</span>
+      <p>The player is a <b>neural network</b>. Every 4 frames it looks at the screen and chooses the next action.</p>
+      <p>If an enemy comes a little earlier, it can wait. If a jump lands short, it can correct. It reacts, like a dancer who listens to the music.</p>
+    </div>
+  </div>
+  <p>The open-loop list is easy to search for, but it breaks when anything changes. The closed-loop player is much harder to train, but it is a real player. So we first <em>search</em> for a list, then use it to <em>teach</em> the network.</p>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 4 -->
+<section class="chapter prose" id="ga">
+  <div class="kicker">Chapter 4 · Method 1</div>
+  <h2>The genetic algorithm: evolution with button presses</h2>
+  <p class="lede">Nature breeds animals that survive. A <a href="https://en.wikipedia.org/wiki/Genetic_algorithm">genetic algorithm</a> breeds solutions that score well. We breed lists of button presses that get far into the level.</p>
+
+  <h3>The genome: a run written as genes</h3>
+  <p>Each candidate player has a <b>genome</b>: a list of <b>genes</b>. One gene is a pair (action, hold time). The hold time is 2 to 16 frames. To play a genome, the emulator holds each action for its number of frames, one gene after the other.</p>
+  <div class="genes" aria-label="Example genome">
+    <span class="gene">→ run · 12</span><span class="gene">→ jump · 9</span><span class="gene">wait · 3</span><span class="gene">→ run · 16</span><span class="gene">→ jump · 14</span><span class="gene">→ · 6</span><span class="gene">…</span>
+  </div>
+
+  <h3>Fitness: a score for each run</h3>
+  <p>Every genome is played from the level start, and gets a <b>fitness</b> score. Further is better. Faster is a little better:</p>
+  <div class="box"><span class="tag">The formula</span>
+    <p><b>Not finished:</b> fitness = furthest X position − 0.5 × (frames needed to get there)</p>
+    <p><b>Finished:</b> fitness = 10 000 + 4 000 − 0.5 × (frames to the exit)</p>
+  </div>
+  <div class="box example"><span class="tag">Example</span>
+    <p>Runner A reaches X = 1500 px after 900 frames: 1500 − 450 = <b>1050</b>.<br>
+       Runner B reaches X = 1400 px after only 600 frames: 1400 − 300 = <b>1100</b>.<br>
+       B wins, although A got further, because B was much faster.</p>
+    <p>A runner that finishes in 3010 frames gets 14 000 − 1505 = <b>12 495</b>. Any finish beats every non-finish. That is exactly the best score of our level 1 run.</p>
+  </div>
+
+  <h3>One generation, step by step</h3>
+  <div class="cards">
+    <div class="card"><h4>1 · Play everyone</h4>All genomes of the generation play the level in parallel (14 processes). In the level 1 run there were 64 per generation.</div>
+    <div class="card"><h4>2 · Keep the elite</h4>The best 4 genomes go to the next generation unchanged. The best result is never lost.</div>
+    <div class="card"><h4>3 · Tournaments</h4>Pick 4 genomes at random; the fittest of the 4 becomes a parent. Repeat for each child. (<a href="https://en.wikipedia.org/wiki/Tournament_selection">Tournament selection</a>.)</div>
+    <div class="card"><h4>4 · Crossover</h4>Sometimes (20%), a child gets the start of parent A and the rest of parent B.</div>
+    <div class="card"><h4>5 · Mutation</h4>Change a few genes at random: a different action or a different hold time.</div>
+  </div>
+
+  <div class="widget" id="mutationToy">
+    <h4>Toy: focused mutation</h4>
+    <p class="muted" style="margin:0">Our genomes have a smart mutation rule. The genes <em>before</em> the point where the parent died brought it this far, so they rarely change (factor 0.02). The 20 genes just before the death point probably caused it, so they change 4 times more often (this toy shows 6 of them). Press the button to make a child.</p>
+    <div class="genes" id="mutGenes"></div>
+    <div class="row"><button type="button" id="mutBtn">Make a child</button><button type="button" id="mutReset">Reset</button></div>
+    <p class="readout" id="mutOut">Orange outline: the focus window before the death point ☠. Filled: a gene that just mutated.</p>
+  </div>
+
+  <h3>What happened on level 1</h3>
+  <div class="chart" id="chartGA">
+    <h4>How far the runs got, per generation (level 1, run <code>ga_jj_001</code>)</h4>
+    <p class="sub">The level ends near X = 3960 px. The first runner finished in generation 126.</p>
+  </div>
+
+  <figure>
+    <img class="light" src="media/ga_paths.jpg" alt="Level 1 map with the paths of all runs of four generations drawn on it" loading="lazy">
+    <figcaption><b>The paths of all 64 runs of four generations, drawn on the level 1 map</b> (top: first half of the level, bottom: second half). <span style="color:#ff5a5a">Red</span>: generation 0, random presses, they die near the start. <span style="color:#ffb43c">Orange</span>: generation 40. <span style="color:#78dcff">Blue</span>: generation 126, the first finish. <span style="color:#8cff78">Green</span>: generation 264, the last one. Each hump is one jump.</figcaption>
+  </figure>
+
+  <figure>
+    <video data-auto muted loop playsinline preload="metadata" poster="media/ga_polish_generations.jpg" src="media/ga_polish_generations.mp4"></video>
+    <figcaption><b>Generations as ghosts.</b> We also use the GA to polish a finished route. This clip plays the best 5 runs of every generation at the same time. The colour shows the generation (purple: early, yellow: late). The ghosts that stay together are the inherited parts of the route.</figcaption>
+  </figure>
+
+  <div class="box warn"><span class="tag">Where the GA gets stuck</span>
+    <p>The GA found a first route, then stopped improving at 3010 frames. The reason: when one hold time in the middle changes by 2 frames, <em>every later press</em> happens 2 frames later. That small shift usually kills the run. So a change is almost always bad, and progress stalls.</p>
+    <p>The GA also never found a bonus room: there is no reward for a detour. We needed a method that values <em>new places</em>, not only distance.</p>
+  </div>
+  <p class="muted">Research note: a simple GA can train even large neural networks for Atari games, see <a href="https://arxiv.org/abs/1712.06567">Such et al., 2017</a>. We use the GA on button lists only.</p>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 5 -->
+<section class="chapter prose" id="go-explore">
+  <div class="kicker">Chapter 5 · Method 2</div>
+  <h2>Go-Explore: remember, return, explore</h2>
+  <p class="lede">Go-Explore was invented to beat famously hard Atari games such as Montezuma's Revenge (<a href="https://arxiv.org/abs/1901.10995">Ecoffet et al., 2019</a>; journal version <a href="https://arxiv.org/abs/2004.12919">"First return, then explore", 2021</a>). Its idea is simple and strong.</p>
+
+  <div class="box idea"><span class="tag">Key idea</span>
+    <p>Most explorers forget the interesting places they found, or die on the way back to them. Go-Explore keeps a <b>notebook</b> (the archive) of every place it reached and exactly how it got there. Then it repeats: <b>pick a place → go back there → explore a little from there → write new places in the notebook</b>.</p>
+  </div>
+
+  <h3>Places are "cells"</h3>
+  <p>We cut the level into squares of 32 × 32 pixels. A <b>cell</b> is one square <em>plus</em> what the Kong carries with it: which bonus rooms are done, which letters it has, whether it rides an animal. So "square 40 with no letters" and "square 40 with K and O" are two different cells. That way, a route that collected a letter is never replaced by a route that skipped it.</p>
+  <figure>
+    <img class="light" src="media/goexplore_cells_level2.jpg" alt="Level 2 map covered by a grid of blue squares, the cells that Go-Explore reached" loading="lazy">
+    <figcaption><b>The cells Go-Explore reached on level 2</b> (Freezing Fun, shown in four strips). Light blue: places the Kong reached. Dark blue at the bottom: places where the Kong fell into a pit. Those are also places, but they lead nowhere.</figcaption>
+  </figure>
+
+  <h3>The loop</h3>
+  <div class="pipeline">
+    <div class="step" style="--c: var(--ge)"><b>1 · Select</b><span>Choose cells from the archive. Rarely chosen cells, cells at the front and cells with secrets get a higher chance.</span></div>
+    <div class="step" style="--c: var(--ge)"><b>2 · Return</b><span>Load the save state of that cell. In an emulator this is instant and exact.</span></div>
+    <div class="step" style="--c: var(--ge)"><b>3 · Explore</b><span>Play 50 random genes from there. 90% of the time, repeat the last action (random play that keeps a direction).</span></div>
+    <div class="step" style="--c: var(--ge)"><b>4 · Update</b><span>A new cell is added. A known cell reached <em>faster</em> replaces the old entry.</span></div>
+  </div>
+  <p>Each iteration does this 64 times, spread over 14 processes. One iteration takes about 2 seconds.</p>
+
+  <div class="widget" id="selectToy">
+    <h4>Toy: which cell gets explored?</h4>
+    <p class="muted" style="margin:0">The base chance of a cell is 1 / √(times chosen + 1). A cell at the front (it found a new cell recently) gets × 3. Each completed bonus room gets × 2. Move the slider and see how the chance moves away from cells that were tried often.</p>
+    <label>Times the "old cell near the start" was already chosen: <b id="selN">25</b>
+      <input type="range" id="selSlider" min="0" max="200" value="25"></label>
+    <div class="bars" id="selBars"></div>
+  </div>
+
+  <div class="box example"><span class="tag">Example: "faster replaces"</span>
+    <p>Cell 120 was first reached after 1400 frames. Later, a run from another cell reaches cell 120 after only 1360 frames. The archive now stores the faster way. Every cell that is later found <em>from</em> cell 120 inherits the 40 saved frames. This is how Go-Explore keeps making the route faster for hours.</p>
+  </div>
+
+  <h3>Results on level 1</h3>
+  <div class="chart" id="chartGE">
+    <h4>Archive size and best 100% time (level 1, run <code>goexplore_jj_001</code>)</h4>
+    <p class="sub">Started from the GA route. Both bonus rooms by iteration 141; the time for a run with both rooms fell from 3178 to 3006 frames.</p>
+  </div>
+
+  <div class="pair">
+    <figure>
+      <video data-auto muted loop playsinline preload="metadata" poster="media/goexplore_iteration_best.jpg" src="media/goexplore_iteration_best.mp4"></video>
+      <figcaption><b>The best run of 300 iterations</b> (level 3), all at once. Colour = iteration: early ones are purple, late ones are yellow.</figcaption>
+    </figure>
+    <figure>
+      <video data-auto muted loop playsinline preload="metadata" poster="media/goexplore_archive_finishers.jpg" src="media/goexplore_archive_finishers.mp4"></video>
+      <figcaption><b>139 different archive routes that finish level 1</b>, coloured by finish time (green = 48.8 s, the fastest).</figcaption>
+    </figure>
+  </div>
+
+  <h3>Secrets need special care</h3>
+  <div class="cards">
+    <div class="card"><h4>Discover mode</h4>Any new map is allowed. Each new room the Kong enters gets its own "bonus bit" in the cell key.</div>
+    <div class="card"><h4>Room weight</h4>A bonus room has only a few cells among thousands. Without extra weight, it would almost never be explored.</div>
+    <div class="card"><h4>Animals in the key</h4>Without "riding an animal" in the cell key, a faster arrival on foot replaced the arrival on Rambi, and the route lost the rhino.</div>
+    <div class="card"><h4>Tapped buttons</h4>Expresso the ostrich flaps once per press of A. A new "tapped A" action solved its room 9 iterations after we added it.</div>
+  </div>
+
+  <figure class="narrow">
+    <video data-auto muted loop playsinline preload="metadata" poster="media/level4_expresso_room.jpg" src="media/level4_expresso_room.mp4"></video>
+    <figcaption><b>The first time Go-Explore completed the Expresso room</b> on level 4, with the tapped-A flaps.</figcaption>
+  </figure>
+
+  <div class="box ga"><span class="tag">Finishing touch: GA polish</span>
+    <p>When Go-Explore stops improving, the GA polishes the best route: it changes 1 to 3 genes in a small window and keeps the change if the route gets faster. It stops after 50 generations without a new best. Gains: 6 to 163 frames. On the long vertical level 4 it beat Go-Explore (8352 to 8189 frames).</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 6 -->
+<section class="chapter prose" id="why-ppo">
+  <div class="kicker">Chapter 6</div>
+  <h2>Why a perfect route is not enough</h2>
+  <p class="lede">After Go-Explore we have 100% routes for levels 1 to 4. So why train anything else?</p>
+  <div class="cards">
+    <div class="card"><h4>It is blind</h4>The route never looks at the screen. If one frame is different (an enemy, a late press), the rest of the route is wrong.</div>
+    <div class="card"><h4>It is for one level</h4>A route for level 1 is useless on level 2. The final goal is a level we have <em>no</em> route for.</div>
+    <div class="card"><h4>It cannot learn</h4>A route is an answer, not a skill. We want the skill: "jump over a gap", "wait for the enemy".</div>
+  </div>
+  <p>So we train a player that sees the screen. The route becomes its <b>teacher</b>: a known good way through the level that shows where progress is.</p>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 7 -->
+<section class="chapter prose" id="rl">
+  <div class="kicker">Chapter 7 · Method 3, the basics</div>
+  <h2>Reinforcement learning in five words</h2>
+  <p class="lede">Try something, get points, adjust. A good introduction is OpenAI's <a href="https://spinningup.openai.com/en/latest/spinningup/rl_intro.html">Spinning Up: Key Concepts</a>, and the classic textbook is <a href="https://www.andrew.cmu.edu/course/10-703/textbook/BartoSutton.pdf">Sutton &amp; Barto</a>.</p>
+
+  <div class="pipeline">
+    <div class="step" style="--c: var(--ppo)"><b>Observation</b><span>What the agent sees now: the screen and some numbers.</span></div>
+    <div class="step" style="--c: var(--ppo)"><b>Policy</b><span>The neural network. It turns the observation into a chance for each action.</span></div>
+    <div class="step" style="--c: var(--ppo)"><b>Action</b><span>One action is drawn from those chances and held for 4 frames.</span></div>
+    <div class="step" style="--c: var(--ppo)"><b>Reward</b><span>Points for this step: plus for progress, minus for damage.</span></div>
+  </div>
+  <p>One play from start to stop is an <b>episode</b>. One decision is a <b>step</b> (4 frames). Level 1 takes about 735 steps from start to exit. The environment follows the standard <a href="https://gymnasium.farama.org/">Gymnasium</a> interface, so we can use the PPO of <a href="https://stable-baselines3.readthedocs.io/en/master/modules/ppo.html">Stable-Baselines3</a>.</p>
+
+  <h3>What the AI sees</h3>
+  <figure>
+    <img class="light" src="media/agent_view.png" alt="Four consecutive grey game screens of the Kong climbing a net" loading="lazy">
+    <figcaption><b>Four screens, 4 frames apart</b> (here: climbing a net on level 4). One picture cannot show movement; four pictures in a row can. The agent sees the game area at full Game Boy resolution (160 × 126 pixels, without the status bar), four times, plus an extra layer that marks the sprites (the Kong, enemies, items).</figcaption>
+  </figure>
+  <p>Next to the screens, the network gets 35 numbers: its speed, its state (running, on a rope, hit), the buttons it holds, the letters and rooms it has, and <b>hints</b> such as the next three points of the Go-Explore route. The hints help training, but the final player must manage without them (<a href="#now">chapter 12</a>).</p>
+
+  <h3>The neural network</h3>
+  <div class="box ppo"><span class="tag">Architecture</span>
+    <ol>
+      <li><b>Eyes:</b> three <a href="https://en.wikipedia.org/wiki/Convolutional_neural_network">convolution layers</a> (32, 64 and 64 filters) scan the screens for shapes like ledges, ropes and enemies. This design follows the famous Atari network of DeepMind (<a href="https://arxiv.org/abs/1312.5602">Mnih et al., 2013</a>; <a href="https://research.google/blog/from-pixels-to-actions-human-level-control-through-deep-reinforcement-learning/">Google blog on the 2015 Nature paper</a>). They give 512 features.</li>
+      <li><b>Numbers:</b> a small network turns the 35 numbers into 64 features.</li>
+      <li><b>Two heads:</b> the <em>policy head</em> gives a probability for each of the 21 actions. The <em>value head</em> gives one number: "how many points do I expect from here?"</li>
+    </ol>
+  </div>
+
+  <h3>Rewards: how we say "good" and "bad"</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Event</th><th class="num">Points</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Reach the next waypoint of the route</td><td class="num">+1</td><td>Progress, in small steady amounts</td></tr>
+      <tr><td>Complete a bonus room</td><td class="num">+20</td><td>Secrets are part of the 100% goal</td></tr>
+      <tr><td>Collect a letter</td><td class="num">+5</td><td>Same</td></tr>
+      <tr><td>Finish the level</td><td class="num">+50, plus a small time bonus</td><td>The real goal</td></tr>
+      <tr><td>Get hit or fall</td><td class="num">−10</td><td>The run is over</td></tr>
+      <tr><td>Stuck (no progress)</td><td class="num">−10</td><td>Standing still must not be safe</td></tr>
+      <tr><td>Every step</td><td class="num">−0.01</td><td>A gentle push to hurry</td></tr>
+    </tbody>
+  </table></div>
+  <div class="box example"><span class="tag">Example episode</span>
+    <p>A run passes 120 waypoints, picks up K, completes a bonus room, then a bee hits it after 400 steps:<br>
+    <span class="mono">120 × 1 + 5 + 20 − 10 − 400 × 0.01 = 131 points</span>.<br>
+    A run that only reaches waypoint 60 and gets stuck scores about 60 − 10 − 3 = 47. Training makes the first kind of behaviour more likely.</p>
+  </div>
+  <div class="box warn"><span class="tag">A lesson we learned the hard way</span>
+    <p>Changing one reward can change everything. When we changed how the finish time was rewarded, the finish reward got much bigger by accident. The value estimates exploded, and the 100% rate fell from 34% to 0%. Rule since then: a change of the time reward must not change the size of the finish reward.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 8 -->
+<section class="chapter prose" id="ppo">
+  <div class="kicker">Chapter 8 · Method 3, the algorithm</div>
+  <h2>PPO, step by step</h2>
+  <p class="lede"><a href="https://arxiv.org/abs/1707.06347">Proximal Policy Optimization</a> (Schulman et al., 2017) is one of the most used reinforcement learning methods. Its motto: <em>improve the player, but only a little at a time</em>.</p>
+
+  <h3>One training round</h3>
+  <div class="cards">
+    <div class="card"><h4>1 · Play</h4>32 copies of the game play at the same time, each for 128 steps. That gives 4096 steps of experience.</div>
+    <div class="card"><h4>2 · Judge each move</h4>For each step: did things go <em>better</em> or <em>worse</em> than the value head expected? This difference is the <b>advantage</b>.</div>
+    <div class="card"><h4>3 · Adjust</h4>Make actions with a positive advantage a bit more likely, and actions with a negative advantage a bit less likely. Go over the data 4 times in batches of 256.</div>
+    <div class="card"><h4>4 · Throw away, repeat</h4>The data is now old: the player has changed. Play again with the new player.</div>
+  </div>
+
+  <div class="box example"><span class="tag">Example: the advantage</span>
+    <p>Before a gap, the value head says: "from here I usually get about 80 more points." The agent jumps early, clears the gap and in the end collects 95 points. The advantage is <b>+15</b>: the early jump was better than usual, so its probability goes up a little. If the same jump had ended in the pit (say 20 points), the advantage would be −60 and the jump gets less likely.</p>
+    <p class="muted">We use a standard way to compute advantages, called GAE (<a href="https://arxiv.org/abs/1506.02438">Schulman et al., 2015</a>).</p>
+  </div>
+
+  <div class="box idea"><span class="tag">Looking ahead: the discount γ = 0.995</span>
+    <p>A point now is worth more than a point later. A reward 200 steps (about 13 seconds) in the future counts for 0.995<sup>200</sup> ≈ 0.37 of its value. So the agent cares about the next few obstacles, and a little about the finish.</p>
+  </div>
+
+  <h3>The "proximal" part: clipping</h3>
+  <p>A big change to a neural network can wreck skills it already had. PPO measures how much an action's probability changed: the <b>ratio</b> = new probability ÷ old probability. With our clip range of 0.1, PPO stops rewarding change once the ratio leaves 0.9 to 1.1. Try it:</p>
+  <div class="widget" id="clipToy">
+    <h4>Toy: the PPO clip</h4>
+    <div class="row" role="group" aria-label="Advantage sign">
+      <button type="button" data-adv="1" aria-pressed="true">Good move (advantage +1)</button>
+      <button type="button" data-adv="-1" aria-pressed="false">Bad move (advantage −1)</button>
+    </div>
+    <label>New probability ÷ old probability: <b id="clipR">1.00</b>
+      <input type="range" id="clipSlider" min="0.5" max="1.5" step="0.01" value="1"></label>
+    <svg id="clipSvg" viewBox="0 0 600 190" role="img" aria-label="Clipped objective against the probability ratio"></svg>
+    <p class="readout" id="clipOut"></p>
+  </div>
+
+  <div class="cards">
+    <div class="card"><h4>Entropy bonus</h4>A small reward (0.01) for keeping some randomness. Without it, the player stops trying new things too early. We watch it as an alarm.</div>
+    <div class="card"><h4>KL brake</h4>If the player changes too much in one round (KL above 0.02), training stops that round early. We added it after a collapse on level 2 (16 of 32 runs fell to 2 of 32); there was no collapse since.</div>
+    <div class="card"><h4>Small steps</h4>Learning rate 0.00007. Higher rates made the player drift away from what it knew.</div>
+  </div>
+  <p class="muted">Good further reading: <a href="https://spinningup.openai.com/en/latest/algorithms/ppo.html">Spinning Up: PPO</a> and <a href="https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/">The 37 Implementation Details of PPO</a>.</p>
+
+  <div class="stats">
+    <div class="stat"><div class="v">≈ 700</div><div class="l">steps per second with 32 games</div></div>
+    <div class="stat"><div class="v">226.5 M</div><div class="l">steps of the multi-level player so far</div></div>
+    <div class="stat"><div class="v">≈ 175 days</div><div class="l">of non-stop game time in those steps (4 frames each)</div></div>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 9 -->
+<section class="chapter prose" id="tricks">
+  <div class="kicker">Chapter 9</div>
+  <h2>The training tricks that made it work</h2>
+  <p class="lede">Plain PPO from the level start learns almost nothing: a random player dies in seconds and never sees the end of the level. These tricks fix that. Each card says what the trick does and what it changed.</p>
+
+  <div class="cards">
+    <div class="card"><h4>Waypoints from the route</h4>The Go-Explore route is cut into small points. Each new point gives +1. Points on a rope carry a "rope flag", because a rope ride creates no new map squares.<span class="ev">Without the rope flag: stuck at the level 1 rope for 750 k steps.</span></div>
+    <div class="card"><h4>Reverse curriculum</h4>Start the episodes near the <em>end</em> of the route first, then move the start back towards the level start. Idea from <a href="https://arxiv.org/abs/1812.03381">Salimans &amp; Chen, 2018</a> and <a href="https://arxiv.org/abs/1707.05300">Florensa et al., 2017</a>.<span class="ev">Success must be local: pass 36 waypoints, at a rate of 30%.</span></div>
+    <div class="card"><h4>A mix of start points</h4>Episodes start from the level start, the curriculum point, archive states, hard spots and the agent's own past states. Small random delays (0 to 8 frames) stop it from copying exact timings.</div>
+    <div class="card"><h4>Hard spots and targeted practice</h4>Measure where level-start runs fail, and practise there. Count only level-start runs: from route states the agent passes spots it fails from the start.<span class="ev">Level 2: <b>10% → 24%</b> 100% runs in about 4 M steps.</span></div>
+    <div class="card"><h4>Path shaping</h4>Near a hard spot, a small reward for staying close to the route's path in the run-up (based on the theory of <a href="https://www.cs.utexas.edu/~shivaram/readings/b2hd-NgHR1999.html">Ng et al., 1999</a>).<span class="ev">Rope probe: <b>1 of 16 → 7 of 16</b> passes.</span></div>
+    <div class="card"><h4>Cloning, but only near hard spots</h4>Copy the route's actions (<a href="https://en.wikipedia.org/wiki/Imitation_learning">behaviour cloning</a>) only around hard spots.<span class="ev">Cloning the whole route made it memorise: all 33 level-start runs got hit at frame 100.</span></div>
+    <div class="card"><h4>Self-imitation</h4>Learn from your own best runs: store the agent's 100% finishes and clone them (<a href="https://arxiv.org/abs/1806.05635">Oh et al., 2018</a>).<span class="ev">Rolling 100% rate <b>26.6% → 42.6%</b>.</span></div>
+    <div class="card"><h4>Pace cloning</h4>Clone the fastest 10% of the agent's own passes over each stretch.<span class="ev">Level 1: <b>74% → 91%</b> 100% runs. Cloning the route for speed gave 12%.</span></div>
+    <div class="card"><h4>Momentum rewards</h4>A reward for building up and keeping running speed. Only on levels that are already learned.<span class="ev">Mean run <b>3275 → 3012</b> frames: it runs instead of hops.</span></div>
+    <div class="card"><h4>Late inputs</h4>3% of button changes arrive 1 to 3 frames late during training, so the player cannot rely on perfect timing.<span class="ev">With a lower learning rate: KL <b>0.03 → 0.006</b>, 59% at 100%.</span></div>
+    <div class="card"><h4>It sees its own buttons</h4>The player gets the held buttons as input (a jump needs a <em>new</em> press of A).<span class="ev">Level 3 stopped running off treetops with A held.</span></div>
+    <div class="card"><h4>Explore when stuck</h4>After 2 s without a new waypoint, a random action replaces the player's choice with chance 0.1.<span class="ev">Level 3 runs stuck at the first ledge: <b>48 → 2</b> of 128.</span></div>
+  </div>
+
+  <figure>
+    <img class="light" src="media/level3_where_runs_end.png" alt="Bar chart of where 88 failed level 3 runs ended, as share of the route" loading="lazy">
+    <figcaption><b>Diagnosis with many runs.</b> 128 runs of level 3 at 193.5 M steps: where the 88 runs that did not reach 100% ended. The orange peak near 8% is one jump that meets an enemy in the air. The purple bar at 40% is a fall out of the bonus room with dissolving platforms. Charts like this tell us which hard spot to practise next.</figcaption>
+  </figure>
+
+  <figure>
+    <video data-auto muted loop playsinline preload="metadata" poster="media/ppo_level1_race_30M.jpg" src="media/ppo_level1_race_30M.mp4"></video>
+    <figcaption><b>Level 1 at 30 M steps</b>: many runs of the PPO player at the same time. Colour = finish time. Grey = did not finish. At this point most runs already finish with every secret.</figcaption>
+  </figure>
+  <div class="chart" id="chartL1">
+    <h4>Level 1: share of 100% runs in each test</h4>
+    <p class="sub">Single-level training (runs <code>ppo_route_jj_002</code> to <code>s11</code>). Final: 91% of runs at 100%, mean 46.6 s, record 45.55 s. The Go-Explore route takes 48.8 s, so the student beats its teacher.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 10 -->
+<section class="chapter prose" id="multi">
+  <div class="kicker">Chapter 10</div>
+  <h2>One brain, many levels</h2>
+  <p class="lede">The final player must handle a new level. So one network must learn levels 1, 2 and 3 together, without being told which level it is on.</p>
+
+  <figure>
+    <video data-auto muted loop playsinline preload="metadata" poster="media/ppo_transfer_fail.jpg" src="media/ppo_transfer_fail.mp4"></video>
+    <figcaption><b>The level 1 player on level 2, which it never saw.</b> 100 runs. Colour = share of the route reached. On average the runs reached only 12% of the route. Skills do not transfer by themselves.</figcaption>
+  </figure>
+
+  <h3>The forgetting problem</h3>
+  <div class="box warn"><span class="tag">Catastrophic forgetting</span>
+    <p>When we trained levels 1, 2 and 3 together, level 1 fell from 92% to 58% in only 250 k steps. Learning the new levels overwrote the old skill. This is a known problem of neural networks (<a href="https://arxiv.org/abs/1612.00796">Kirkpatrick et al., 2017</a>).</p>
+  </div>
+  <div class="box ppo"><span class="tag">The fix: a frozen teacher</span>
+    <p>We keep a frozen copy of the network at its best moment for a level: the <b>teacher</b>. During training, the student also learns to choose the same action chances as the teacher on that level's screens (a KL loss). This is a form of <a href="https://arxiv.org/abs/1511.06295">policy distillation</a>. Level 1 then stayed at about 86% to 92%.</p>
+    <p>Rule: a new teacher replaces the old one only if a 256-run race shows the same 100% rate, the same distance and a faster mean time.</p>
+  </div>
+
+  <h3>Levels one at a time</h3>
+  <p>Training all new levels at once spread the effort too thin. Now the levels are learned one by one. Most of the 32 games go to the level being learned. Learned levels keep a few games and their teacher.</p>
+  <div class="chart" id="chartMulti">
+    <h4>Share of 100% runs per level (mean of four tests) in the multi-level run</h4>
+    <p class="sub">Run <code>ppo_multi_002</code> from 51.5 M steps, and the level 3 specialist from 226.5 M. Each test: 24 to 32 runs per level from the level start (64 for the specialist).</p>
+  </div>
+
+  <div class="pair">
+    <figure>
+      <video data-auto muted loop playsinline preload="metadata" poster="media/ppo_level3_first_100.jpg" src="media/ppo_level3_first_100.mp4"></video>
+      <figcaption><b>The first 100% run on level 3</b> from the level start: 48.72 s, slightly faster than the Go-Explore route (48.92 s).</figcaption>
+    </figure>
+    <figure>
+      <video data-auto muted loop playsinline preload="metadata" poster="media/ppo_level3_race_193M.jpg" src="media/ppo_level3_race_193M.mp4"></video>
+      <figcaption><b>128 runs on level 3 at 193.5 M steps.</b> 40 reached 100%. The camera follows the fastest one, with its enemies and objects.</figcaption>
+    </figure>
+  </div>
+
+  <div class="box example"><span class="tag">Now: the level 3 specialist</span>
+    <p>Level 3 is the hardest so far. Since 12 December a copy of the network trains on level 3 only, from the 226.5 M checkpoint. Goal: 75% of runs at 100% over four tests. Then it becomes the frozen level 3 teacher of the generalist.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 11 -->
+<section class="chapter prose" id="measure">
+  <div class="kicker">Chapter 11</div>
+  <h2>How we measure progress</h2>
+  <p class="lede">One lucky run proves nothing. We judge the player on many runs from the level start.</p>
+  <div class="cards">
+    <div class="card"><h4>Tests</h4>Every 500 k steps: 32 runs per level from the level start. Practice starts never count.</div>
+    <div class="card"><h4>Four tests in a row</h4>One test of 32 runs is noisy. We judge on the mean of four tests (128 runs). "Reliable" means 50% or more at 100%.</div>
+    <div class="card"><h4>Races</h4>256 runs of one checkpoint. Used to decide if a new teacher is better.</div>
+    <div class="card"><h4>Race movies</h4>All runs drawn on the full level map at once, coloured by finish time. They show <em>where</em> runs fail.</div>
+    <div class="card"><h4>Distance</h4>The share of the level a run reaches. It moves before the 100% rate does.</div>
+    <div class="card"><h4>Floors</h4>Level 1 must stay above 80%, level 2 above 65%. If one falls below, we act at once.</div>
+  </div>
+  <div class="box idea"><span class="tag">Why movies?</span>
+    <p>The movies found real bugs. One showed that on level 3 the agent held A and ran off the treetops. Another showed the Kritter enemies that stopped most level 2 runs. A number says <em>that</em> something fails; a movie shows <em>why</em>.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 12 -->
+<section class="chapter prose" id="now">
+  <div class="kicker">Chapter 12</div>
+  <h2>Where we are, and the final exam</h2>
+  <p class="lede">Status on 12 December 2026 at about 15:45 (GMT+1). Training is running.</p>
+
+  <div class="scroll"><table>
+    <thead><tr><th>Level</th><th class="num">100% runs, last four tests</th><th class="num">Mean distance</th><th class="num">Fastest 100% run</th></tr></thead>
+    <tbody>
+      <tr><td>1 Jungle Jaunt (generalist, 226.5 M)</td><td class="num">89.8%</td><td class="num">95%</td><td class="num">45.62 s</td></tr>
+      <tr><td>2 Freezing Fun (generalist, 226.5 M)</td><td class="num">83.6%</td><td class="num">91%</td><td class="num">57.88 s</td></tr>
+      <tr><td>3 Simian Swing (generalist, 226.5 M)</td><td class="num">49.2%</td><td class="num">69%</td><td class="num">46.17 s</td></tr>
+      <tr><td>3 Simian Swing (specialist, 232 M)</td><td class="num">56.6%</td><td class="num">71%</td><td class="num">45.55 s</td></tr>
+    </tbody>
+  </table></div>
+  <p class="muted">The level 1 record of all training is 45.55 s, from the single-level training. For comparison, the Go-Explore routes take 48.8 s, 65.7 s and 48.9 s: on all three levels the student is now faster than the route it learned from.</p>
+
+  <h3>The final exam: Congo Carnage</h3>
+  <p>Level 8 of world 1, Congo Carnage, is the <b>test level</b>. Strict rules protect the test:</p>
+  <ul>
+    <li>Never train on it, and never use recordings of it.</li>
+    <li>Never make a route for it.</li>
+    <li>Never pick a checkpoint or a setting because of its result there.</li>
+  </ul>
+  <p>Success on the test level is simply reaching the exit; secrets are not needed. The player must also play without <b>hints</b>: the route points and the progress numbers do not exist on a level without a route. A planned step is <em>hint dropout</em>: some training runs get no hints at all, so the player learns to manage without them.</p>
+  <div class="box idea"><span class="tag">Why this is hard</span>
+    <p>Networks that train on a few levels often memorise them. Research with procedurally generated games shows that agents need many different levels before they generalise (<a href="https://arxiv.org/abs/1912.01588">Cobbe et al., 2019</a>, <a href="https://github.com/openai/procgen">Procgen</a>). The plan adds the other training levels of world 1 (4 to 7 and 9) one by one, then tests on level 8.</p>
+  </div>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 13 -->
+<section class="chapter" id="glossary">
+  <div class="kicker">Chapter 13</div>
+  <h2>Glossary</h2>
+  <dl class="gloss">
+    <dt>Action</dt><dd>One choice from the menu of 21 button combinations.</dd>
+    <dt>Advantage</dt><dd>How much better (or worse) a step went than the value head expected.</dd>
+    <dt>Archive</dt><dd>Go-Explore's notebook: the best known way to reach each cell.</dd>
+    <dt>Behaviour cloning</dt><dd>Learning by copying the actions of an example run.</dd>
+    <dt>Cell</dt><dd>A 32 × 32 px square of the level plus the secrets collected so far.</dd>
+    <dt>Checkpoint</dt><dd>A saved copy of the network at some step count.</dd>
+    <dt>Curriculum</dt><dd>An order of lessons from easy to hard; here, start points moving back from the exit.</dd>
+    <dt>Determinism</dt><dd>Same save state + same inputs = same result.</dd>
+    <dt>Elite</dt><dd>The best genomes, copied unchanged into the next generation.</dd>
+    <dt>Entropy</dt><dd>How random the player's choices are. Some randomness is needed to keep learning.</dd>
+    <dt>Episode</dt><dd>One attempt, from the start point until a stop condition.</dd>
+    <dt>Fitness</dt><dd>The GA's score for a run: distance, minus a little for time.</dd>
+    <dt>Frame</dt><dd>One picture of the game; 60 per second.</dd>
+    <dt>Gene, genome</dt><dd>One (action, hold time) pair; the full list of them.</dd>
+    <dt>Hard spot</dt><dd>A place where many level-start runs fail.</dd>
+    <dt>KL divergence</dt><dd>A measure of how different two sets of action chances are.</dd>
+    <dt>Policy</dt><dd>The rule that picks actions. Here: the neural network.</dd>
+    <dt>Reward</dt><dd>Points the agent gets for a step.</dd>
+    <dt>Save state</dt><dd>A complete snapshot of the console that we can reload at any time.</dd>
+    <dt>Step</dt><dd>One decision of the PPO player, held for 4 frames.</dd>
+    <dt>Teacher</dt><dd>A frozen copy of the network that keeps a learned level from being forgotten.</dd>
+    <dt>Value</dt><dd>The network's guess of how many points will still come from this moment.</dd>
+    <dt>Waypoint</dt><dd>A point on the Go-Explore route; reaching a new one gives +1.</dd>
+    <dt>100% run</dt><dd>All bonus rooms, K-O-N-G, the exit, and no hit.</dd>
+  </dl>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<!-- ============================================================ 14 -->
+<section class="chapter" id="sources">
+  <div class="kicker">Chapter 14</div>
+  <h2>Sources</h2>
+  <p class="muted">Every link was opened and checked on 12 December 2026.</p>
+
+  <h3>The game and the tools</h3>
+  <ol class="sources">
+    <li><a href="https://en.wikipedia.org/wiki/Donkey_Kong_Land">Donkey Kong Land</a>, Wikipedia. <span class="why">The game: Rare, 1995, Game Boy.</span></li>
+    <li><a href="https://en.wikipedia.org/wiki/Game_Boy">Game Boy</a>, Wikipedia. <span class="why">The console.</span></li>
+    <li><a href="https://github.com/Baekalfen/PyBoy">PyBoy</a>, GitHub. <span class="why">The Game Boy emulator we use, with an API for bots and reinforcement learning.</span></li>
+    <li><a href="https://gymnasium.farama.org/">Gymnasium documentation</a>. <span class="why">The standard environment interface our game environment follows.</span></li>
+    <li><a href="https://stable-baselines3.readthedocs.io/en/master/modules/ppo.html">Stable-Baselines3: PPO</a>. <span class="why">The PPO implementation our trainer builds on.</span></li>
+  </ol>
+
+  <h3>Genetic algorithms</h3>
+  <ol class="sources" start="6">
+    <li><a href="https://en.wikipedia.org/wiki/Genetic_algorithm">Genetic algorithm</a>, Wikipedia. <span class="why">Selection, crossover, mutation and elitism.</span></li>
+    <li><a href="https://en.wikipedia.org/wiki/Tournament_selection">Tournament selection</a>, Wikipedia. <span class="why">How we choose parents.</span></li>
+    <li>Such et al. (2017), <a href="https://arxiv.org/abs/1712.06567">Deep Neuroevolution: Genetic Algorithms Are a Competitive Alternative for Training Deep Neural Networks for Reinforcement Learning</a>. <span class="why">A simple GA can solve Atari games.</span></li>
+  </ol>
+
+  <h3>Go-Explore</h3>
+  <ol class="sources" start="9">
+    <li>Ecoffet et al. (2019), <a href="https://arxiv.org/abs/1901.10995">Go-Explore: a New Approach for Hard-Exploration Problems</a>. <span class="why">The original method: archive of cells, return, explore.</span></li>
+    <li>Ecoffet et al. (2021), <a href="https://arxiv.org/abs/2004.12919">First return, then explore</a> (Nature 590). <span class="why">The journal version, with the ideas of "detachment" and "derailment".</span></li>
+    <li><a href="https://www.uber.com/blog/go-explore/">Montezuma's Revenge Solved by Go-Explore</a>, Uber AI Labs blog (2018). <span class="why">An easy-to-read introduction with animations.</span></li>
+  </ol>
+
+  <h3>Reinforcement learning and PPO</h3>
+  <ol class="sources" start="12">
+    <li>OpenAI Spinning Up, <a href="https://spinningup.openai.com/en/latest/spinningup/rl_intro.html">Key Concepts in RL</a>. <span class="why">Beginner-friendly introduction to agents, rewards, policies and values.</span></li>
+    <li>Sutton &amp; Barto (2018), <a href="https://www.andrew.cmu.edu/course/10-703/textbook/BartoSutton.pdf">Reinforcement Learning: An Introduction</a>, 2nd edition (PDF, course copy at Carnegie Mellon). <span class="why">The standard textbook.</span></li>
+    <li>Schulman et al. (2017), <a href="https://arxiv.org/abs/1707.06347">Proximal Policy Optimization Algorithms</a>. <span class="why">The PPO paper: the clipped objective.</span></li>
+    <li>Schulman et al. (2015), <a href="https://arxiv.org/abs/1506.02438">High-Dimensional Continuous Control Using Generalized Advantage Estimation</a>. <span class="why">GAE, how advantages are computed.</span></li>
+    <li>OpenAI Spinning Up, <a href="https://spinningup.openai.com/en/latest/algorithms/ppo.html">Proximal Policy Optimization</a>. <span class="why">A clear explanation of PPO with pseudocode.</span></li>
+    <li>Huang et al. (2022), <a href="https://iclr-blog-track.github.io/2022/03/25/ppo-implementation-details/">The 37 Implementation Details of Proximal Policy Optimization</a>. <span class="why">What really matters when PPO is implemented.</span></li>
+    <li>Mnih et al. (2013), <a href="https://arxiv.org/abs/1312.5602">Playing Atari with Deep Reinforcement Learning</a>. <span class="why">Learning to play from screen pixels with a convolutional network.</span></li>
+    <li>Google Research blog (2015), <a href="https://research.google/blog/from-pixels-to-actions-human-level-control-through-deep-reinforcement-learning/">From Pixels to Actions: Human-level control through Deep Reinforcement Learning</a>. <span class="why">The Nature DQN paper explained for a general audience.</span></li>
+    <li><a href="https://en.wikipedia.org/wiki/Convolutional_neural_network">Convolutional neural network</a>, Wikipedia. <span class="why">The "eyes" of the network.</span></li>
+  </ol>
+
+  <h3>The training tricks</h3>
+  <ol class="sources" start="21">
+    <li>Salimans &amp; Chen (2018), <a href="https://arxiv.org/abs/1812.03381">Learning Montezuma's Revenge from a Single Demonstration</a>. <span class="why">Start episodes from demonstration states, moving back from the end.</span></li>
+    <li>Florensa et al. (2017), <a href="https://arxiv.org/abs/1707.05300">Reverse Curriculum Generation for Reinforcement Learning</a>. <span class="why">Start near the goal, then further and further away.</span></li>
+    <li>Oh et al. (2018), <a href="https://arxiv.org/abs/1806.05635">Self-Imitation Learning</a>. <span class="why">Learn from the agent's own best past runs.</span></li>
+    <li><a href="https://en.wikipedia.org/wiki/Imitation_learning">Imitation learning</a>, Wikipedia. <span class="why">Behaviour cloning and related methods.</span></li>
+    <li>Ng, Harada &amp; Russell (1999), <a href="https://www.cs.utexas.edu/~shivaram/readings/b2hd-NgHR1999.html">Policy Invariance Under Reward Transformations: Theory and Application to Reward Shaping</a> (reading-list entry with a download link). <span class="why">When an extra shaping reward is safe.</span></li>
+    <li>Rusu et al. (2015), <a href="https://arxiv.org/abs/1511.06295">Policy Distillation</a>. <span class="why">One network learns from teacher networks; the idea behind our frozen teachers.</span></li>
+    <li>Kirkpatrick et al. (2017), <a href="https://arxiv.org/abs/1612.00796">Overcoming catastrophic forgetting in neural networks</a>. <span class="why">Why a network forgets an old task when it learns a new one.</span></li>
+    <li>Cobbe et al. (2019), <a href="https://arxiv.org/abs/1912.01588">Leveraging Procedural Generation to Benchmark Reinforcement Learning</a>, and the <a href="https://github.com/openai/procgen">Procgen code</a>. <span class="why">Agents need many levels to do well on unseen ones.</span></li>
+  </ol>
+  <a class="back" href="#index-title">↑ Back to the index</a>
+</section>
+
+<footer>
+  Made from the project's own files: <code>SPEC.md</code>, <code>STRATEGY.md</code>, the configurations in <code>configs/</code>, and the run data under <code>data/runs</code> and <code>data/movies</code>. The clips are short cuts of the project's movies.
+</footer>
+</main>
+</div>
+
+<script src="media/charts.js"></script>
+<script>
+(() => {
+  "use strict";
+  const root = document.documentElement;
+  const css = (name) => getComputedStyle(root).getPropertyValue(name).trim();
+
+  /* ---------- theme toggle (remembered per browser when storage works) ---------- */
+  const saved = (() => { try { return localStorage.getItem("dkl-guide-theme"); } catch { return null; } })();
+  if (saved) root.dataset.theme = saved;
+  document.getElementById("themeBtn").addEventListener("click", () => {
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("dkl-guide-theme", root.dataset.theme); } catch {}
+    drawAll();
+  });
+
+  /* ---------- videos play only while visible (saves CPU) ---------- */
+  const vids = document.querySelectorAll("video[data-auto]");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce) vids.forEach(v => v.setAttribute("controls", ""));
+  else if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver(es => es.forEach(e => {
+      if (e.isIntersecting) e.target.play().catch(() => e.target.setAttribute("controls", ""));
+      else e.target.pause();
+    }), { threshold: 0.35 });
+    vids.forEach(v => io.observe(v));
+  }
+  vids.forEach(v => v.addEventListener("click", () => v.paused ? v.play() : v.pause()));
+
+  /* ---------- contents rail highlight ---------- */
+  const railLinks = [...document.querySelectorAll(".rail a")];
+  const byId = new Map(railLinks.map(a => [a.getAttribute("href").slice(1), a]));
+  const secIo = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) { railLinks.forEach(a => a.classList.remove("on")); byId.get(e.target.id)?.classList.add("on"); }
+  }), { rootMargin: "-30% 0px -60% 0px" });
+  document.querySelectorAll("section.chapter").forEach(s => secIo.observe(s));
+
+  /* ---------- tiny SVG line chart ---------- */
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent && parent.appendChild(n); return n; };
+  function niceTicks(min, max, n) {
+    const span = max - min || 1, step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
+    const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+    const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(6)); return out;
+  }
+  function lineChart(host, cfg) {
+    host.querySelectorAll(":scope > svg, :scope > .legend, :scope > .tip").forEach(n => n.remove());
+    const W = 820, H = cfg.height || 280, m = { l: 56, r: cfg.right || 16, t: 12, b: 38 };
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": cfg.label }, null);
+    const xs = cfg.series.flatMap(s => s.x), ys = cfg.series.flatMap(s => s.y.filter(v => v != null));
+    const x0 = cfg.xmin ?? Math.min(...xs), x1 = cfg.xmax ?? Math.max(...xs);
+    const y0 = cfg.ymin ?? Math.min(...ys), y1 = cfg.ymax ?? Math.max(...ys);
+    const X = v => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r), Y = v => H - m.b - (v - y0) / (y1 - y0) * (H - m.t - m.b);
+    const grid = css("--line"), muted = css("--muted");
+    niceTicks(y0, y1, 5).forEach(t => {
+      el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: grid, "stroke-width": 1 }, svg);
+      el("text", { x: m.l - 8, y: Y(t) + 4, "text-anchor": "end" }, svg).textContent = cfg.yfmt ? cfg.yfmt(t) : t;
+    });
+    niceTicks(x0, x1, 7).forEach(t => {
+      el("text", { x: X(t), y: H - m.b + 18, "text-anchor": "middle" }, svg).textContent = cfg.xfmt ? cfg.xfmt(t) : t;
+    });
+    el("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle" }, svg).textContent = cfg.xlabel;
+    (cfg.marks || []).forEach(mk => {
+      el("line", { x1: X(mk.x), x2: X(mk.x), y1: m.t, y2: H - m.b, stroke: muted, "stroke-dasharray": "4 4", "stroke-width": 1 }, svg);
+      el("text", { x: X(mk.x) + 5, y: m.t + 12, fill: muted }, svg).textContent = mk.text;
+    });
+    (cfg.hlines || []).forEach(hl => {
+      el("line", { x1: m.l, x2: W - m.r, y1: Y(hl.y), y2: Y(hl.y), stroke: muted, "stroke-dasharray": "2 5", "stroke-width": 1.2 }, svg);
+      el("text", { x: W - m.r - 4, y: Y(hl.y) - 5, "text-anchor": "end", fill: muted }, svg).textContent = hl.text;
+    });
+    cfg.series.forEach(s => {
+      let d = "", pen = false;
+      s.x.forEach((xv, i) => { const yv = s.y[i]; if (yv == null) { pen = false; return; } d += (pen ? "L" : "M") + X(xv).toFixed(1) + "," + Y(yv).toFixed(1); pen = true; });
+      el("path", { d, fill: "none", stroke: s.color, "stroke-width": s.width || 2, "stroke-linejoin": "round", opacity: s.opacity || 1 }, svg);
+    });
+    const legend = document.createElement("div"); legend.className = "legend";
+    cfg.series.forEach(s => { const sp = document.createElement("span"); sp.innerHTML = `<i style="background:${s.color}"></i>${s.name}`; legend.appendChild(sp); });
+    host.appendChild(legend); host.appendChild(svg);
+    // hover readout: nearest x of the first series
+    const tip = document.createElement("div"); tip.className = "tip"; host.appendChild(tip);
+    const cross = el("line", { y1: m.t, y2: H - m.b, stroke: muted, "stroke-width": 1, opacity: 0 }, svg);
+    svg.addEventListener("pointermove", ev => {
+      const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) / r.width * W;
+      const xv = x0 + (px - m.l) / (W - m.l - m.r) * (x1 - x0);
+      const lines = cfg.series.map(s => {
+        let bi = 0, bd = Infinity; s.x.forEach((v, i) => { const dd = Math.abs(v - xv); if (dd < bd) { bd = dd; bi = i; } });
+        return { name: s.name, x: s.x[bi], y: s.y[bi], color: s.color };
+      });
+      cross.setAttribute("x1", X(lines[0].x)); cross.setAttribute("x2", X(lines[0].x)); cross.setAttribute("opacity", .6);
+      tip.innerHTML = `<b>${cfg.xfmt ? cfg.xfmt(lines[0].x) : lines[0].x}</b> ${cfg.xunit || ""}<br>` +
+        lines.filter(l => l.y != null).map(l => `<span style="color:${l.color}">●</span> ${l.name}: ${cfg.yfmt ? cfg.yfmt(l.y) : l.y}`).join("<br>");
+      tip.style.opacity = 1;
+      const hr = host.getBoundingClientRect(), tx = ev.clientX - hr.left + 14;
+      tip.style.left = Math.min(tx, hr.width - tip.offsetWidth - 8) + "px"; tip.style.top = (ev.clientY - hr.top - 10) + "px";
+    });
+    svg.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); });
+  }
+
+  const C = window.CHARTS || {};
+  const pct = v => Math.round(v * 100) + "%";
+  function drawAll() {
+    if (C.ga) lineChart(document.getElementById("chartGA"), {
+      label: "GA best and median distance per generation", xlabel: "generation", xunit: "", xmin: 0,
+      ymin: 0, ymax: 4200, yfmt: v => Math.round(v) + " px",
+      marks: [{ x: C.ga.first_finish, text: "first finish" }],
+      hlines: [{ y: 3960, text: "level end" }],
+      series: [
+        { name: "best run", x: C.ga.gen, y: C.ga.best, color: css("--ga"), width: 2.4 },
+        { name: "median run", x: C.ga.gen, y: C.ga.median, color: css("--ge"), width: 1.6 },
+      ],
+    });
+    if (C.ge) lineChart(document.getElementById("chartGE"), {
+      label: "Go-Explore archive cells per iteration", xlabel: "iteration", height: 250,
+      yfmt: v => v >= 1000 ? (v / 1000).toFixed(1) + " k" : Math.round(v),
+      series: [{ name: "cells in the archive", x: C.ge.it, y: C.ge.cells, color: css("--ge"), width: 2.4 }],
+    });
+    if (C.ge) {
+      const host = document.getElementById("chartGE");
+      document.getElementById("chartGE2")?.remove();
+      const sub = document.createElement("div"); sub.id = "chartGE2"; sub.style.position = "relative"; sub.style.marginTop = "8px"; host.appendChild(sub);
+      lineChart(sub, {
+        label: "Go-Explore best finish time per iteration", xlabel: "iteration", height: 220,
+        yfmt: v => (v / 60).toFixed(1) + " s",
+        series: [
+          { name: "best finish with both bonus rooms", x: C.ge.it, y: C.ge.best3, color: css("--accent"), width: 2.4 },
+          { name: "best finish, no bonus room", x: C.ge.it, y: C.ge.best0, color: css("--muted"), width: 1.4 },
+        ],
+      });
+    }
+    if (C.ppo1) lineChart(document.getElementById("chartL1"), {
+      label: "Level 1 share of 100% runs per test", xlabel: "training steps (millions)", xunit: "M steps",
+      ymin: 0, ymax: 1, yfmt: pct, xfmt: v => (+v).toFixed(1).replace(/\.0$/, ""),
+      series: [
+        { name: "100% runs", x: C.ppo1.step, y: C.ppo1.rate, color: css("--ppo"), width: 2.2 },
+        { name: "mean distance", x: C.ppo1.step, y: C.ppo1.progress, color: css("--muted"), width: 1.4 },
+      ],
+    });
+    if (C.multi) lineChart(document.getElementById("chartMulti"), {
+      label: "Share of 100% runs per level", xlabel: "training steps (millions)", xunit: "M steps", height: 300,
+      ymin: 0, ymax: 1, yfmt: pct, xfmt: v => Math.round(v),
+      hlines: [{ y: 0.75, text: "level 3 goal 75%" }],
+      series: [
+        { name: "level 1", x: C.multi.jj.step, y: C.multi.jj.rate, color: css("--accent"), width: 1.8 },
+        { name: "level 2", x: C.multi.ff.step, y: C.multi.ff.rate, color: css("--ge"), width: 1.8 },
+        { name: "level 3", x: C.multi.l3.step, y: C.multi.l3.rate, color: css("--ga"), width: 1.8 },
+        { name: "level 3 specialist", x: C.multi.spec.step, y: C.multi.spec.rate, color: css("--ppo"), width: 2.6 },
+      ],
+    });
+    drawClip();
+  }
+
+  /* ---------- toy: focused mutation ---------- */
+  const ACTS = ["→ run", "→ jump", "wait", "→", "↑", "← jump", "→ run jump"];
+  const base = [[0,12],[1,9],[2,3],[0,16],[1,14],[3,6],[0,10],[6,12],[2,4],[0,8],[1,11],[3,7],[0,14],[6,9],[2,5],[1,13],[0,9],[3,8]];
+  const STOP = 15, FOCUS = 6; // display: a short focus window so the toy fits on a phone
+  let genes = base.map(g => g.slice()), gen = 0;
+  function renderGenes(changed = new Set()) {
+    const box = document.getElementById("mutGenes"); box.innerHTML = "";
+    genes.forEach((g, i) => {
+      const s = document.createElement("span");
+      s.className = "gene" + (i >= STOP - FOCUS && i <= STOP ? " hot" : "") + (changed.has(i) ? " mut" : "");
+      s.textContent = `${ACTS[g[0]]} · ${g[1]}` + (i === STOP ? " ☠" : "");
+      box.appendChild(s);
+    });
+  }
+  document.getElementById("mutBtn").addEventListener("click", () => {
+    const changed = new Set();
+    genes.forEach((g, i) => {
+      const p = i >= STOP - FOCUS ? 0.05 * 4 : 0.05 * 0.02;
+      if (Math.random() < p) { g[0] = (g[0] + 1 + Math.floor(Math.random() * (ACTS.length - 1))) % ACTS.length; changed.add(i); }
+      if (Math.random() < p) { g[1] = Math.min(16, Math.max(2, g[1] + [-4,-3,-2,-1,1,2,3,4][Math.floor(Math.random() * 8)])); changed.add(i); }
+    });
+    if (!changed.size) { const i = STOP - Math.floor(Math.random() * FOCUS); genes[i][1] = Math.min(16, Math.max(2, genes[i][1] + (Math.random() < .5 ? -2 : 2))); changed.add(i); }
+    gen++;
+    renderGenes(changed);
+    document.getElementById("mutOut").innerHTML = `Child ${gen}: <b>${changed.size}</b> gene(s) changed, all ${[...changed].every(i => i >= STOP - FOCUS) ? "inside" : "mostly inside"} the focus window. In a real run, each child is then played and scored.`;
+  });
+  document.getElementById("mutReset").addEventListener("click", () => { genes = base.map(g => g.slice()); gen = 0; renderGenes(); document.getElementById("mutOut").textContent = "Orange outline: the focus window before the death point ☠. Filled: a gene that just mutated."; });
+  renderGenes();
+
+  /* ---------- toy: Go-Explore selection ---------- */
+  const cellsSel = [
+    { name: "old cell near start", chosen: null, front: false, rooms: 0 },
+    { name: "cell at the front", chosen: 4, front: true, rooms: 0 },
+    { name: "cell in mid-level", chosen: 9, front: false, rooms: 0 },
+    { name: "cell after room 1", chosen: 9, front: false, rooms: 1 },
+  ];
+  function drawSel() {
+    const n = +document.getElementById("selSlider").value; document.getElementById("selN").textContent = n;
+    const w = cellsSel.map(c => (1 / Math.sqrt((c.chosen ?? n) + 1)) * (c.front ? 3 : 1) * 2 ** c.rooms);
+    const sum = w.reduce((a, b) => a + b, 0), box = document.getElementById("selBars"); box.innerHTML = "";
+    cellsSel.forEach((c, i) => {
+      const p = w[i] / sum, row = document.createElement("div"); row.className = "bar";
+      row.innerHTML = `<span>${c.name}${c.chosen == null ? "" : ` <span class="muted">(${c.chosen}×)</span>`}</span><div class="track"><div class="fill" style="width:${(p * 100).toFixed(1)}%"></div></div><span class="pct">${(p * 100).toFixed(0)}%</span>`;
+      box.appendChild(row);
+    });
+  }
+  document.getElementById("selSlider").addEventListener("input", drawSel); drawSel();
+
+  /* ---------- toy: PPO clip ---------- */
+  let adv = 1;
+  document.querySelectorAll("#clipToy [data-adv]").forEach(b => b.addEventListener("click", () => {
+    adv = +b.dataset.adv; document.querySelectorAll("#clipToy [data-adv]").forEach(o => o.setAttribute("aria-pressed", o === b)); drawClip();
+  }));
+  document.getElementById("clipSlider").addEventListener("input", drawClip);
+  function drawClip() {
+    const r = +document.getElementById("clipSlider").value, eps = 0.1;
+    document.getElementById("clipR").textContent = r.toFixed(2);
+    const obj = x => Math.min(x * adv, Math.min(Math.max(x, 1 - eps), 1 + eps) * adv);
+    const svg = document.getElementById("clipSvg"); svg.innerHTML = "";
+    const W = 600, H = 190, m = { l: 40, r: 12, t: 10, b: 28 };
+    const X = v => m.l + (v - 0.5) / 1.0 * (W - m.l - m.r), Y = v => H - m.b - (v + 1.6) / 3.2 * (H - m.t - m.b);
+    const line = css("--line"), muted = css("--muted"), acc = css("--ppo");
+    el("rect", { x: X(1 - eps), y: m.t, width: X(1 + eps) - X(1 - eps), height: H - m.t - m.b, fill: line, opacity: .55 }, svg);
+    [-1.5, 0, 1.5].forEach(t => { el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: line }, svg); el("text", { x: m.l - 6, y: Y(t) + 4, "text-anchor": "end", fill: muted, "font-size": 12 }, svg).textContent = t; });
+    [0.5, 0.75, 1, 1.25, 1.5].forEach(t => el("text", { x: X(t), y: H - 8, "text-anchor": "middle", fill: muted, "font-size": 12 }, svg).textContent = t);
+    let d1 = "", d2 = "";
+    for (let x = 0.5; x <= 1.5001; x += 0.01) { d1 += (d1 ? "L" : "M") + X(x).toFixed(1) + "," + Y(x * adv).toFixed(1); d2 += (d2 ? "L" : "M") + X(x).toFixed(1) + "," + Y(obj(x)).toFixed(1); }
+    el("path", { d: d1, fill: "none", stroke: muted, "stroke-dasharray": "4 4", "stroke-width": 1.5 }, svg);
+    el("path", { d: d2, fill: "none", stroke: acc, "stroke-width": 3 }, svg);
+    el("circle", { cx: X(r), cy: Y(obj(r)), r: 6, fill: acc }, svg);
+    el("text", { x: X(1), y: m.t + 14, "text-anchor": "middle", fill: muted, "font-size": 12 }, svg).textContent = "safe zone 0.9 – 1.1";
+    const flat = adv > 0 ? r > 1 + eps : r < 1 - eps;
+    document.getElementById("clipOut").innerHTML =
+      `Counted gain: <b>${obj(r).toFixed(2)}</b> (dashed line: without clipping). ` +
+      (flat ? "The curve is flat here: pushing this action further earns nothing, so training stops pushing."
+            : adv > 0 && r < 1 ? "This good move became less likely. That loss is not clipped, so training pushes it back up."
+            : adv < 0 && r > 1 ? "This bad move became more likely. That penalty is not clipped, so training pushes it back down."
+            : adv > 0 ? "Making this good move more likely still counts, up to 1.1 × its old chance."
+                      : "Making this bad move less likely still counts, down to 0.9 × its old chance. Beyond that, no extra credit.");
+  }
+
+  drawAll();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+})();
+</script>
+</body>
+</html>

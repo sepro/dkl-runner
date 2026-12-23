@@ -40,8 +40,10 @@ from dkl_core.env.actions import EXTENDED_ACTION_SET
 from dkl_core.env.interfaces import ObservationBuilder, RewardFunction
 from dkl_core.env.stop import TERMINATING
 from dkl_core.observers import EpisodeLog, ReplayRecorder
+from dkl_core.tools.explore import list_objects
 
-from ..goexplore.config import LevelConfig
+from ..goexplore.climb import ClimbRules
+from ..goexplore.config import LevelConfig, in_forbidden_area
 from ..goexplore.runner import (
     CARRYING,
     DYING,
@@ -53,9 +55,10 @@ from .route import CLIMBING_ROPE, Route
 from .route_config import RewardSettings, RouteEnvSettings, RoutePPOConfig
 from .screen_pack import pack_screen
 
-SWIMMING, ROLLING, ON_GROUND = 0x22, 0x27, 0x28  # player_state value (memory_map.yaml, V06)
+# player_state values (memory_map.yaml, V06)
+SWIMMING, CROUCHING, ROLLING, ON_GROUND = 0x22, 0x26, 0x27, 0x28
 LCDC, WY = 0xFF40, 0xFF4A  # hardware registers: LCD control, window (HUD) top line
-DAMAGE_STOPS = frozenset({"S01", "S02", "S03", "S04", "S08", "S13"})
+DAMAGE_STOPS = frozenset({"S01", "S02", "S03", "S04", "S08", "S13", "S14", "S16"})
 VECTOR_SIZE = 30
 BUTTON_INPUTS = 5  # extra values with env.button_inputs, after the others (a teacher cuts them off)
 JUMPING = 0x29  # player_state value
@@ -78,6 +81,61 @@ class StartInfo:
     letters: int = 0  # letters known at the start (the RAM byte can read 0 at a room transition)
 
 
+# Object types that are not enemies (dkl_core.tools.explore.KNOWN_OBJECT_TYPES): no defeat there.
+NOT_ENEMIES = frozenset(
+    {0x616E, 0xE16E, 0x3904, 0x65BE, 0x4A66, 0x4478, 0x513F, 0x0D25, 0x55B7, 0x37F5, 0x4547}
+)
+DEFEAT_REACH_X = 24  # px: an enemy this close under a bounce counts as the bounce's target
+DEFEAT_REACH_Y = 48
+DEFEAT_ROLL_Y = 24  # px: a roll hits an enemy at about the Kong's height
+DEFEAT_FALL = 48  # px below its place at the bounce: a stomped enemy falls off the screen
+DEFEAT_WINDOW = 90  # frames to see that fall
+
+
+class DefeatWatch:
+    """Counts enemies the Kong defeats by a bounce or a roll (user, 19 Dec 2026: reward taking
+    enemies out).
+
+    Found on level 6 with a Slippa: after a drop onto it the Kong bounces (falling, then rising,
+    still in the jump state) with the enemy just below; after a roll into it (rolling state, same
+    height, about 20 px apart) the Kong rolls on. In both cases the enemy keeps its object type,
+    rises a little and falls about 100 px off the screen. Tires also make the Kong bounce but do not
+    fall, so a contact counts only when the object then falls DEFEAT_FALL px.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.pending: list[tuple[int, int, float, int]] = []  # slot, type, y at contact, frame
+        self.defeats = 0
+
+    def update(self, objects, frame: int, x: float, y: float, bounce: bool, rolling: bool) -> int:
+        """Call on main-map frames with a bounce, a roll or pending contacts. Returns the enemies
+        defeated on this frame."""
+        by_slot = {o.slot: o for o in objects}
+        for o in objects:
+            if o.update_function in NOT_ENEMIES or any(p[0] == o.slot for p in self.pending):
+                continue
+            near_x = abs(o.x - x) <= DEFEAT_REACH_X
+            under = bounce and near_x and -8 <= o.y - y <= DEFEAT_REACH_Y
+            beside = rolling and near_x and abs(o.y - y) <= DEFEAT_ROLL_Y
+            if under or beside:
+                self.pending.append((o.slot, o.update_function, o.y, frame))
+        defeated, keep = 0, []
+        for slot, kind, y0, f0 in self.pending:
+            o = by_slot.get(slot)
+            if o is None or o.update_function != kind or frame - f0 > DEFEAT_WINDOW:
+                continue
+            if o.y - y0 >= DEFEAT_FALL:
+                defeated += 1
+            else:
+                keep.append((slot, kind, y0, f0))
+        self.pending = keep
+        self.defeats += defeated
+        return defeated
+
+
 class RouteTracker:
     """Stop rules, bonus mask, letters and route progress (DKLEnv `stops` plug-in)."""
 
@@ -92,6 +150,15 @@ class RouteTracker:
         self.emulator: DKLEmulator | None = None
         self.max_x = 0.0
         self.max_x_frame = 0
+        self.defeat_watch = DefeatWatch()
+        self.previous_dy = 0.0
+        self.new_defeats = 0
+        self.new_useless_jumps = 0
+        self.useless_jumps = 0
+        self.jump_from: tuple[int, int, int, int] | None = None
+        self.jump_rose = False
+        # Only the descent rule: a bounce on an enemy is allowed (and rewarded) in PPO.
+        self.climb = ClimbRules([], level.max_descent, list)
 
     def bind(self, emulator: DKLEmulator) -> None:
         self.emulator = emulator
@@ -127,12 +194,20 @@ class RouteTracker:
         self.waypoint_momentum = 0.0  # since the last reward: waypoints gained x momentum
         self.ahead = 0.0  # frames ahead of the reference at the last waypoint
         self.max_x, self.max_x_frame = start.x, 0
+        self.defeat_watch.reset()
+        self.climb.reset()
+        self.previous_dy = 0.0
+        self.useless_jumps = 0
+        self.jump_from = None
         self.stop: str | None = None
         self.clear_events()
 
     def check(self, state: GameState, step: int) -> str | None:
         map_id, player_state = state.map_id, state.player_state
         stop = self._stop(state)
+        if self.climb.active and not stop:
+            on_main = map_id == self.level.main_map
+            stop = self.climb.check(player_state, state.x, state.y, on_main)
         if map_id != self.level.main_map:
             self.room_y = state.y
             if self.level.fall_fails_room and map_id not in self.room_floors:
@@ -154,6 +229,22 @@ class RouteTracker:
         speed = abs(state.x - self.previous_x)
         # 8 and more: a map change moves the Kong across the world in one frame.
         self.speed = speed if speed < 8 else 0.0
+        dy = state.y - self.previous_y
+        if map_id == self.level.main_map and self.emulator is not None:
+            bounce = (
+                player_state == JUMPING
+                and self.previous_state == JUMPING
+                and self.previous_dy > 0
+                and dy < 0
+            )
+            rolling = player_state == ROLLING
+            if bounce or rolling or self.defeat_watch.pending:
+                objects = list_objects(self.emulator)
+                self.new_defeats += self.defeat_watch.update(
+                    objects, self.frames, state.x, state.y, bounce, rolling
+                )
+        self.previous_dy = dy if abs(dy) < 32 else 0.0  # a map change moves the Kong far
+        self._check_jump(state, dy)  # before previous_state is set to this frame's state
         if player_state != JUMPING or state.y < self.previous_y:
             self.fall_momentum = 0.0  # on the ground, or rising: a jump or a bounce
         elif self.previous_state in (ROLLING, ON_GROUND):
@@ -192,6 +283,8 @@ class RouteTracker:
         self.waypoint_momentum = 0.0
         self.new_bits = 0
         self.new_letters = 0
+        self.new_defeats = 0
+        self.new_useless_jumps = 0
 
     def level_frames(self, state: GameState) -> int:
         return self.frame_offset + state.frame
@@ -224,12 +317,39 @@ class RouteTracker:
             "level_frames": self.level_frames(state),
             "bonus_mask": self.mask,
             "letters": self.letters,
+            "defeats": self.defeat_watch.defeats,
+            "useless_jumps": self.useless_jumps,
             "stop": self.stop,
             "finished": finished,
             "target": finished and self.target_met(),
             "run_share": self.run_frames / max(self.frames, 1),
             "jump_share": self.jump_frames / max(self.frames, 1),
         }
+
+    def _check_jump(self, state: GameState, dy: float) -> None:
+        """A jump that lands with nothing gained is useless (user, 19 Dec 2026: penalise jumping
+        for no reason). Gained: a new waypoint, an enemy defeated, a room bit or a letter since
+        the take-off. Airtime without a rise is a fall off a ledge, not a jump. (The Kong does not
+        rise on the take-off frame itself, so the rise is looked for during the whole airtime.)"""
+        ps, before = state.player_state, self.previous_state
+        if ps == JUMPING and before in (ON_GROUND, ROLLING, CROUCHING):
+            self.jump_from = (self.waypoint, self.defeat_watch.defeats, self.mask, self.letters)
+            self.jump_rose = False
+        elif state.map_id != self.previous_map:
+            self.jump_from = None
+        elif ps == JUMPING and dy < 0:
+            self.jump_rose = True
+        elif before == JUMPING and ps in (ON_GROUND, ROLLING) and self.jump_from is not None:
+            gained = self.jump_from != (
+                self.waypoint,
+                self.defeat_watch.defeats,
+                self.mask,
+                self.letters,
+            )
+            useless = self.jump_rose and not gained
+            self.new_useless_jumps += useless
+            self.useless_jumps += useless
+            self.jump_from = None
 
     def _advance(self, state: GameState) -> None:
         key = (
@@ -244,6 +364,9 @@ class RouteTracker:
         if not indices:
             return
         limit = self.waypoint + self.settings.lookahead
+        fall_skip = self.settings.fall_skip
+        if fall_skip is not None and state.player_state == JUMPING and self.previous_dy > 0:
+            limit = min(limit, self.waypoint + fall_skip)
         ahead = [i for i in indices if self.waypoint < i <= limit]
         if not ahead:
             return
@@ -268,6 +391,12 @@ class RouteTracker:
             return "S02"
         if state.map_id not in self.allowed:
             return "S08"
+        # As Runner._stop: an area the run must not enter ends it as a failure (level 7, 19 Dec:
+        # the corner left of the start, where the policy stood for 10 s in every test).
+        if state.map_id == self.level.main_map and in_forbidden_area(
+            self.level.forbidden_areas, state.x, state.y, self.mask
+        ):
+            return "S14"
         if (
             self.previous_state == RIDING_RAMBI
             and state.player_state != RIDING_RAMBI
@@ -303,10 +432,33 @@ class RouteReward(RewardFunction):
         self.hard_spots: list[int] = []  # set by RouteEnv.set_hard_spots
         self._segments: dict[int, np.ndarray] = {}  # hard spot -> (n, 3) map, x, y of the path
         self._potential = 0.0
+        # Per waypoint: centre y of the last main-map waypoint at or before it (NaN before the first
+        # one).
+        # A room waypoint keeps the height of the main-map waypoint before the room.
+        route, main_map = tracker.route, tracker.level.main_map
+        self._route_y = np.full(len(route.waypoints), np.nan)
+        last = np.nan
+        for i, w in enumerate(route.waypoints):
+            if w.map_id == main_map:
+                last = w.row * route.cell_height + route.cell_height / 2
+            self._route_y[i] = last
+        self._fall = 0.0
 
     def reset(self, state: GameState) -> None:
         self._potential = self.potential(state)
         self._momentum = self.tracker.momentum()
+        self._fall = self.fall_potential(state)
+
+    def fall_potential(self, state: GameState) -> float:
+        """Minus the height below the route (32 px units, past the tolerance); 0 in a room."""
+        s, t = self.settings, self.tracker
+        if s.fall_shaping <= 0 or t.waypoint < 0 or state.map_id != t.level.main_map:
+            return 0.0
+        route_y = self._route_y[t.waypoint]
+        if np.isnan(route_y):
+            return 0.0
+        below = (state.y - route_y - s.fall_tolerance) / 32  # y grows downwards
+        return -min(max(below, 0.0), s.fall_cap)
 
     def potential(self, state: GameState) -> float:
         """Minus the distance to the reference path (32 px units) before a hard spot, else 0."""
@@ -339,12 +491,17 @@ class RouteReward(RewardFunction):
             potential = self.potential(current)
             reward += s.path_shaping * (potential - self._potential)
             self._potential = potential
+        if s.fall_shaping > 0:
+            fall = self.fall_potential(current)  # kept at the end: a run that ends low pays for it
+            reward += s.fall_shaping * (fall - self._fall)
+            self._fall = fall
         if s.momentum > 0:
             # 0 at the end of an episode: the potential then never changes which policy is best.
             momentum = 0.0 if stop else t.momentum()
             reward += s.momentum * (self.gamma * momentum - self._momentum)
             self._momentum = momentum
         reward += s.bonus_room * t.new_bits + s.letter * t.new_letters
+        reward += s.enemy_defeat * t.new_defeats - s.useless_jump * t.new_useless_jumps
         t.clear_events()
         if stop == "S05" and t.target_met():
             reward += s.finish + s.finish_time_scale * (
@@ -474,7 +631,7 @@ class RouteObservation(ObservationBuilder):
 class RouteEnv(DKLEnv):
     """DKLEnv with route starts (level, reverse curriculum, archive) and the route plug-ins."""
 
-    terminating_stops = frozenset(TERMINATING | {"S13"})
+    terminating_stops = frozenset(TERMINATING | {"S13", "S14", "S16"})
 
     def __init__(
         self,
@@ -743,7 +900,19 @@ class RouteEnv(DKLEnv):
                 start = StartInfo("archive", s.waypoint, s.frames, s.bonus_mask, s.letters)
                 return start, s.state
         review = self.np_random.random() < self.route_config.curriculum.review_share
-        if self.curriculum_done:
+        focus = starts.focus
+        # The focus share applies during the curriculum too: a stretch below the frontier can be
+        # the place where level-start runs fail while the backwards practice is stuck above it.
+        focuses = [] if focus is None else focus if isinstance(focus, list) else [focus]
+        draw, total, picked = self.np_random.random(), 0.0, None
+        for f in focuses:  # several stretches: their shares add up
+            total += f.share
+            if draw < total:
+                picked = f
+                break
+        if picked is not None:
+            index = int(self.np_random.integers(picked.first, min(picked.last, n - 1) + 1))
+        elif self.curriculum_done:
             index = int(self.np_random.integers(0, n))
         elif review:
             index = int(self.np_random.integers(self.frontier, n))

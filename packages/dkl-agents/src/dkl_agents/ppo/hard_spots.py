@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-FAILURE_STOPS = frozenset({"S01", "S02", "S03", "S04", "S06", "S08", "S13"})
+FAILURE_STOPS = frozenset({"S01", "S02", "S03", "S04", "S06", "S08", "S13", "S14", "S16"})
 
 
 def stalled(rates: list[float], window: int, patience: int, min_gain: float) -> bool:

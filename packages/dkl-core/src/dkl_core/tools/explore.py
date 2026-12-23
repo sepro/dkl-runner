@@ -21,6 +21,9 @@ KNOWN_OBJECT_TYPES = {
     0x65BE: "DK barrel",
     0x4D07: "Kritter",
     0x5480: "Slippa (snake)",
+    0x4CC4: "beaver (walks on a platform)",  # level 4, seen 23 Dec 2026
+    0x4424: "bird on a ledge",  # level 4
+    0x4C42: "tire",  # level 4
     0x4A66: "Rambi crate",
     0x4478: "Rambi",
     0x513F: "hidden rope",

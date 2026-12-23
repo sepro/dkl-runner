@@ -119,42 +119,45 @@ Package dependencies (main items):
 | Package | Dependencies |
 |---|---|
 | `dkl-core` | `pyboy`, `gymnasium`, `numpy`, `polars`, `pyarrow`, `pillow`, `pydantic`, `pyyaml` |
-| `dkl-agents` | `dkl-core`, `matplotlib`; extras `cpu` / `gpu` add `torch`, `stable-baselines3`, `tensorboard` (PPO only; the GA needs none of them) |
+| `dkl-agents` | `dkl-core`, `matplotlib`. PPO also needs `torch`, `stable-baselines3` and `tensorboard`: they are in the root's default dependency group `gpu` (2.3) |
 | `dkl-movie` | `numpy`, `polars`, `pyarrow`, `pillow`, `imageio[ffmpeg]`, `pydantic`, `pyyaml` |
 
-### 2.3 Torch for CPU and GPU
+### 2.3 Torch (default: CUDA build)
 
-`packages/dkl-agents/pyproject.toml` selects the torch build with an extra. Only PPO needs torch.
+The root `pyproject.toml` puts torch, Stable-Baselines3 and tensorboard in dependency groups. The group `gpu` is a
+default group, so a plain sync installs it. Use this command for every sync:
 
-| Extra | Source | Use |
-|---|---|---|
-| `cpu` | PyTorch CPU index (`download.pytorch.org/whl/cpu`) | CPU container |
-| `gpu` | PyPI. The PyPI Linux wheel is the current CUDA build (torch 2.15: CUDA 13.2). | GPU container, RTX 4080 |
-
-The torch CUDA wheels contain the CUDA runtime. The container needs only the host driver.
-Note (November 2026): the CUDA 13.0 index no longer gets the newest torch releases, so the `gpu` extra uses PyPI and not a fixed CUDA index.
-
-```toml
-[project.optional-dependencies]
-cpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
-gpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
-
-[tool.uv]
-conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
-
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu", extra = "cpu" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
+```bash
+uv sync --all-packages
 ```
 
-| Configuration | Command |
-|---|---|
-| CPU | `uv sync --all-packages --extra cpu` |
-| GPU | `uv sync --all-packages --extra gpu` |
+| Group | Source | Use |
+|---|---|---|
+| `gpu` (default) | PyPI. The PyPI Linux wheel is the current CUDA build (torch 2.15: CUDA 13.2). It also runs on a machine without a GPU. | All containers |
+| `cpu` (discouraged) | PyTorch CPU index (`download.pytorch.org/whl/cpu`) | Only a machine that has no NVIDIA GPU and not enough disk for the CUDA wheel |
+
+The torch CUDA wheels contain the CUDA runtime. The container needs only the host driver.
+Note (November 2026): the CUDA 13.0 index no longer gets the newest torch releases, so the `gpu` group uses PyPI and not a fixed CUDA index.
+
+```toml
+[dependency-groups]
+gpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
+cpu = ["torch>=2.11", "stable-baselines3>=2.4", "tensorboard>=2.17"]
+
+[tool.uv]
+default-groups = ["dev", "gpu"]
+conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", group = "cpu" }]
+```
+
+CPU-only torch (discouraged): `uv sync --all-packages --no-group gpu --group cpu`. Every later sync needs the same
+two flags: a plain `uv sync` then replaces the CPU wheel with the CUDA wheel. `DKL_TORCH=cpu` makes
+`.devcontainer/post-create.sh` do this.
+
+History (17 Dec 2026): before, torch was in the extras `cpu` and `gpu` of `dkl-agents`, and a sync without
+`--extra gpu` uninstalled torch, Stable-Baselines3 and tensorboard while training ran. The default group prevents this.
 
 Note: `uv sync` in a workspace installs only the root by default. `--all-packages` installs all members.
 
@@ -255,7 +258,7 @@ RUN uv python install 3.12
     "source=dkl-uv-cache,target=/home/vscode/.cache/uv,type=volume",
     "source=dkl-venv,target=/opt/venv,type=volume"
   ],
-  "containerEnv": { "DKL_DATA": "${containerWorkspaceFolder}/data", "DKL_TORCH_EXTRA": "cpu" },
+  "containerEnv": { "DKL_DATA": "${containerWorkspaceFolder}/data" },
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   "remoteUser": "vscode",
   "customizations": {
@@ -278,7 +281,7 @@ RUN uv python install 3.12
 
 This snippet is shortened. The full files are in `.devcontainer/`. They also mount a volume for the Claude Code login (`/home/vscode/.claude`).
 
-`.devcontainer/post-create.sh` runs `uv sync --all-packages --extra $DKL_TORCH_EXTRA`, makes the `data/` folders, installs the pre-commit hooks if `.git` exists, and runs `npm ci` for the viewer only when `apps/viewer/package.json` exists (Phase 4).
+`.devcontainer/post-create.sh` runs `uv sync --all-packages` (with `DKL_TORCH=cpu`: the CPU-only wheel, 2.3), makes the `data/` folders, installs the pre-commit hooks if `.git` exists, and runs `npm ci` for the viewer only when `apps/viewer/package.json` exists (Phase 4).
 
 ### 3.3 GPU configuration
 
@@ -289,7 +292,6 @@ This snippet is shortened. The full files are in `.devcontainer/`. They also mou
 | `name` | `dkl-ai (GPU)` |
 | `build.args.BASE` | Same as the CPU configuration. A CUDA base image is not necessary, because the torch wheels contain the CUDA runtime. |
 | `runArgs` | `["--gpus", "all"]` |
-| `containerEnv.DKL_TORCH_EXTRA` | `gpu` |
 | venv volume | `dkl-venv-gpu` (separate from the CPU venv, so a switch does not reinstall torch each time) |
 
 GPU host: RTX 4080, 16 GB.

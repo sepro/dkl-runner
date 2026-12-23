@@ -21,7 +21,18 @@ from pathlib import Path
 
 from dkl_core import paths
 
-from .archive import Archive, Entry, chart_score, describe, rank_key, split_category
+from .archive import (
+    POOL_SQUARE,
+    Archive,
+    Entry,
+    Finish,
+    category,
+    chart_score,
+    describe,
+    rank_key,
+    split_category,
+)
+from .climb import NO_MEMORY, Memory
 from .config import ExploreConfig, GoExploreConfig
 from .runner import CellKey, Gene, Runner, RunResult
 
@@ -35,7 +46,8 @@ def _init_worker(config: GoExploreConfig) -> None:
     _runner = Runner(config.level, config.cell, config.explore.no_new_cell_frames)
 
 
-Job = tuple[bytes | None, list[Gene], int, int, list[Gene]]  # state, genes, frames, mask, new genes
+# state, genes, frames, mask, new genes, memory of the climb rules
+Job = tuple[bytes | None, list[Gene], int, int, list[Gene], Memory]
 
 
 def _run_batch(
@@ -46,8 +58,8 @@ def _run_batch(
     assert _runner is not None
     _runner.bonus_maps = bonus_maps
     return [
-        _runner.run(state, genes, frames, mask, new_genes, best_frames)
-        for state, genes, frames, mask, new_genes in jobs
+        _runner.run(state, genes, frames, mask, new_genes, best_frames, start_climb=climb)
+        for state, genes, frames, mask, new_genes, climb in jobs
     ]
 
 
@@ -91,6 +103,7 @@ class GoExploreTrainer:
         self.iteration = 0
         self.rng = random.Random(config.seed)
         self.verifier: Runner | None = None
+        self.last_replay_path: frozenset = frozenset()  # squares of the last replays() run
         self.letters_known = 0  # KONG letters seen in any cell (see known_letters)
 
     # --- persistence ---------------------------------------------------------------------
@@ -144,6 +157,7 @@ class GoExploreTrainer:
                 entry.frames,
                 entry.key.bonus_mask,
                 random_genes(self.rng, self.config.explore),
+                getattr(entry, "climb", NO_MEMORY),  # archives pickled before the field
             )
             for entry in chosen
         ]
@@ -192,9 +206,16 @@ class GoExploreTrainer:
             if result.finished and not self.counts_as_finish(result):
                 result.finished = False  # skipped a known room: not a result (require_all_rooms)
                 stops["S05-incomplete"] += 1
-            if result.finished and self.is_new_finish(result):
+            cat = category(result.bonus_mask, result.letters)
+            if result.finished and (
+                self.is_new_finish(result) or self.archive.pool_wants(cat, result.frames)
+            ):
                 verified = self.replays(result)
                 if verified:
+                    finish = Finish(
+                        result.bonus_mask, result.frames, list(result.genes), self.iteration,
+                        result.letters,
+                    )  # fmt: skip
                     self.archive.add_finish(
                         result.bonus_mask,
                         result.frames,
@@ -202,6 +223,8 @@ class GoExploreTrainer:
                         self.iteration,
                         result.letters,
                     )
+                    if self.archive.add_to_pool(cat, finish, self.last_replay_path) == "new":
+                        stops["pool-new"] += 1
             if (
                 result.finished
                 and verified is not False
@@ -282,9 +305,18 @@ class GoExploreTrainer:
         if self.verifier is None:
             self.verifier = Runner(self.config.level, self.config.cell, 1 << 30)
         self.verifier.bonus_maps = dict(self.archive.bonus_maps)
-        replay = self.verifier.run(
-            None, [], 0, 0, result.genes, {}, stop_at_budget=False, record_arrivals=False
-        )
+        squares: set[tuple[int, int, int]] = set()
+        verifier = self.verifier
+
+        def visit(_: int) -> None:
+            x, y = verifier.position()
+            squares.add((verifier.read("location"), int(x) // POOL_SQUARE, int(y) // POOL_SQUARE))
+
+        replay = verifier.run(
+            None, [], 0, 0, result.genes, {}, stop_at_budget=False, record_arrivals=False,
+            on_frame=visit,
+        )  # fmt: skip
+        self.last_replay_path = frozenset(squares)
         same = (
             replay.finished
             and replay.frames == result.frames
@@ -378,6 +410,18 @@ def write_finishes(archive: Archive, folder: Path) -> None:
         for key, f in sorted(archive.finishes.items())
     }
     (folder / "finishes.json").write_text(json.dumps(finishes))
+    # finish_pool.json: the different complete routes per category (Archive.add_to_pool).
+    pools = getattr(archive, "finish_pool", {})
+    pool = {
+        str(key): [
+            {"frames": p.finish.frames, "iteration": p.finish.iteration,
+             "bonus_mask": p.finish.bonus_mask, "letters": p.finish.letters,
+             "squares": len(p.path), "genes": p.finish.genes}
+            for p in entries
+        ]
+        for key, entries in sorted(pools.items())
+    }  # fmt: skip
+    (folder / "finish_pool.json").write_text(json.dumps(pool))
 
 
 def finish_summary(finish_frames: dict[str, int]) -> str:

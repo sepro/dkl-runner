@@ -177,13 +177,13 @@ def test_multi_level_config_gives_each_level_its_own_route_file():
 
     cfg = RoutePPOConfig.model_validate(multi_data())
     single = [cfg.for_level(task) for task in cfg.levels]
-    assert [c.level_name for c in single] == ["jj", "ff", "l3"]
-    assert [c.level.main_map for c in single] == [0x01, 0x00, 0x09]
-    assert len({route_path(c) for c in single}) == 3
-    # Level 1 is fast already; levels 2 and 3 are first learned without the speed rewards.
-    assert [c.reward.momentum > 0 for c in single] == [True, False, False]
-    assert [c.pace.enabled for c in single] == [True, False, False]
-    assert [c.starts.level_start for c in single] == [0.2, 1.0, 1.0]
+    assert [c.level_name for c in single] == ["jj", "ff", "l3", "l5", "l6"]
+    assert [c.level.main_map for c in single] == [0x01, 0x00, 0x09, 0x0A, 0x0D]
+    assert len({route_path(c) for c in single}) == 5
+    # Level 1 is fast already; levels 2 to 4 are first learned without the speed rewards.
+    assert [c.reward.momentum > 0 for c in single] == [True, False, False, False, False]
+    assert [c.pace.enabled for c in single] == [True, False, False, False, False]
+    assert [c.starts.level_start for c in single] == [0.2, 1.0, 1.0, 1.0, 1.0]
     assert not any(c.levels for c in single)
     assert cfg.levels[0].learned and cfg.levels[0].teacher is not None  # level 1 is protected
     assert route_path(config()).name == "route.pkl"  # single-level runs keep their file
@@ -394,7 +394,8 @@ def test_targeted_practice_per_level():
     data["levels"][1]["learned"] = False  # the live run marks level 2 learned since 147.5 M
     config = RoutePPOConfig.model_validate(data)
     modes = [config.for_level(task).starts.targeted.mode for task in config.levels]
-    assert modes == ["off", "on", "after_stall"]  # level 1 is learned: never targeted
+    # Level 1 is learned: never targeted. Level 3 "on" (M16) and level 4 "off" (M21) in multi.yaml.
+    assert modes == ["off", "on", "on", "on", "on"]
 
 
 def test_hard_spot_mark_per_level():
@@ -405,7 +406,7 @@ def test_hard_spot_mark_per_level():
     data["levels"][2]["hazard_threshold"] = 0.2
     config = RoutePPOConfig.model_validate(data)
     marks = [config.for_level(task).bc.hazard_threshold for task in config.levels]
-    assert marks == [0.12, 0.12, 0.2]
+    assert marks == [0.12, 0.12, 0.2, 0.07, 0.07]  # levels 5, 6: multi.yaml
 
 
 def test_hazard_span_counts_losses_soon_after_a_waypoint():
@@ -525,3 +526,358 @@ def test_own_run_buffer_mixed_keeps_recent_and_fastest_halves():
     # The two newest stay whatever their speed (8 and 7 are slow); the fast half keeps 1 and 2.
     assert sorted(kept["recent"]) == [7, 8] and sorted(kept["fast"]) == [1, 2]
     assert len(buffer) == 40 and buffer.half_sizes() == {"fast": 20, "recent": 20}
+
+
+def test_warm_start_can_keep_the_hard_spot_cloning():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_train import InterleavedBC
+
+    def passes(keep: bool, warm_start: bool) -> list[bool]:
+        bc = InterleavedBC.__new__(InterleavedBC)  # no model needed: only the pass order is tested
+        bc.settings = SimpleNamespace(warm_keeps_hard_spots=keep)
+        calls: list[bool] = []
+        bc._clone = lambda steps, logger, warm_start: calls.append(warm_start)  # type: ignore[method-assign]
+        bc.step(0, None, warm_start=warm_start)
+        return calls
+
+    assert passes(keep=False, warm_start=True) == [True]  # whole route only (the old behaviour)
+    assert passes(keep=True, warm_start=True) == [True, False]  # whole route, then hard spots
+    assert passes(keep=True, warm_start=False) == [False]  # no warm start: hard spots only
+
+
+def test_monitor_blanks_the_14_hint_inputs():
+    from dkl_agents.ppo.monitor import HINT_INDICES, LEVEL_5, blank_hints, dummy_route
+    from dkl_agents.ppo.route_env import VECTOR_SIZE
+
+    # SPEC.md 9.2: position (2), level time, 3 route points (9), progress, frames ahead.
+    assert len(set(HINT_INDICES.tolist())) == 14
+    vector = np.arange(VECTOR_SIZE + 5, dtype=np.float32) + 1  # with the 5 button inputs
+    blank = blank_hints(vector)
+    assert (blank[HINT_INDICES] == 0).all()
+    kept = np.setdiff1d(np.arange(len(vector)), HINT_INDICES)
+    assert (blank[kept] == vector[kept]).all() and vector[0] == 1  # the input is not changed
+    route = dummy_route(LEVEL_5, start_y=LEVEL_5["start_y"])
+    assert len(route.waypoints) == 1 and route.waypoints[0].map_id == LEVEL_5["main_map"]
+
+
+def test_monitor_only_stops_on_a_lost_life_or_the_exit():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.monitor import LenientTracker
+    from dkl_agents.ppo.route_env import DYING, FINISHING
+
+    tracker = LenientTracker.__new__(LenientTracker)  # only the stop rule is tested
+    tracker.lives, tracker.kong, tracker.partner = 6, 0, True
+
+    def state(**changes):
+        values = {"player_state": 0, "lives": 6, "kong": 0, "partner": True, "map_id": 0x33}
+        return SimpleNamespace(**{**values, **changes})
+
+    assert tracker._stop(state(player_state=DYING)) is None  # a hit
+    assert tracker._stop(state(kong=1, partner=False)) is None  # Diddy takes over
+    assert (tracker.kong, tracker.partner) == (1, False)  # the new reference
+    assert tracker._stop(state(kong=0, partner=True)) is None  # and back
+    assert tracker._stop(state(lives=5)) == "S04"
+    assert tracker._stop(state(player_state=FINISHING)) == "S05"
+
+
+def test_fall_cost_follows_the_height_below_the_route():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_config import RewardSettings
+    from dkl_agents.ppo.route_env import RouteReward
+
+    wp = lambda map_id, row: SimpleNamespace(map_id=map_id, row=row)  # noqa: E731
+    route = SimpleNamespace(
+        waypoints=[wp(0x0B, 10), wp(0x23, 2), wp(0x0B, 8)], cell_height=32, path=None
+    )
+    tracker = SimpleNamespace(
+        route=route,
+        level=SimpleNamespace(main_map=0x0B),
+        waypoint=0,
+        waypoints_gained=0,
+        waypoint_momentum=0.0,
+        new_bits=0,
+        new_letters=0,
+        new_defeats=0,
+        new_useless_jumps=0,
+        momentum=lambda: 0.0,
+        clear_events=lambda: None,
+    )
+    settings = RewardSettings(fall_shaping=1.0, fall_tolerance=48, fall_cap=10, step=0.0)
+    reward = RouteReward(tracker, settings)
+    at = lambda y, map_id=0x0B: SimpleNamespace(map_id=map_id, x=0.0, y=y)  # noqa: E731
+    centre = 10 * 32 + 16
+    reward.reset(at(centre))
+    assert reward(at(centre), at(centre + 40), None) == 0.0  # within the tolerance
+    assert reward(at(centre), at(centre + 48 + 96), None) == pytest.approx(
+        -3.0
+    )  # fell 3 cells more
+    assert reward(at(centre), at(centre + 48 + 32), None) == pytest.approx(2.0)  # climbed 2 back
+    assert reward(at(centre), at(centre + 48 + 9999), None) == pytest.approx(-9.0)  # capped at 10
+    tracker.waypoint = 1  # in a room: no cost, and the room keeps the height of waypoint 0
+    assert reward.fall_potential(at(5000, map_id=0x23)) == 0.0
+    assert reward.fall_potential(at(centre + 48 + 64)) == pytest.approx(-2.0)
+    tracker.waypoint = -1  # a level start before the first waypoint
+    assert reward.fall_potential(at(centre + 500)) == 0.0
+    reward.settings = settings.model_copy(update={"fall_shaping": 0.0})
+    tracker.waypoint = 0
+    assert reward.fall_potential(at(centre + 500)) == 0.0  # off by default
+
+
+def test_practice_focus_draws_route_starts_from_its_stretch():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_config import PracticeFocus, StartMix
+    from dkl_agents.ppo.route_env import RouteEnv
+
+    starts = StartMix(
+        level_start=0.0,
+        curriculum=1.0,
+        archive=0.0,
+        focus=PracticeFocus(first=40, last=49, share=1.0),
+    )
+    env = SimpleNamespace(
+        route=SimpleNamespace(
+            waypoints=[
+                SimpleNamespace(frames=i, bonus_mask=0, letters=0, state=b"") for i in range(100)
+            ]
+        ),
+        route_config=SimpleNamespace(
+            starts=starts, curriculum=SimpleNamespace(span=12, review_share=0.3)
+        ),
+        np_random=np.random.default_rng(0),
+        _own_states=[],
+        _hard_spots=[],
+        _mix=(0.0, 1.0),
+        _archive_waypoints=np.array([]),
+        curriculum_done=True,
+        frontier=0,
+    )
+    picks = {RouteEnv._draw_start(env)[0].waypoint for _ in range(200)}
+    assert picks <= set(range(40, 50)) and len(picks) > 5
+    env.route_config.starts = starts.model_copy(
+        update={"focus": starts.focus.model_copy(update={"share": 0.0})}
+    )
+    picks = {RouteEnv._draw_start(env)[0].waypoint for _ in range(200)}
+    assert max(picks) > 60 and min(picks) < 30  # the whole route
+    # Before the curriculum is done, the focus still draws from its stretch (below the frontier).
+    env.route_config.starts = starts
+    env.curriculum_done, env.frontier = False, 70
+    picks = {RouteEnv._draw_start(env)[0].waypoint for _ in range(200)}
+    assert picks <= set(range(40, 50))
+
+
+def test_several_focus_stretches_share_the_route_starts():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_config import PracticeFocus, StartMix
+    from dkl_agents.ppo.route_env import RouteEnv
+
+    starts = StartMix(
+        level_start=0.0,
+        curriculum=1.0,
+        archive=0.0,
+        focus=[
+            PracticeFocus(first=0, last=9, share=0.5),
+            PracticeFocus(first=80, last=89, share=0.5),
+        ],
+    )
+    env = SimpleNamespace(
+        route=SimpleNamespace(
+            waypoints=[
+                SimpleNamespace(frames=i, bonus_mask=0, letters=0, state=b"") for i in range(100)
+            ]
+        ),
+        route_config=SimpleNamespace(
+            starts=starts, curriculum=SimpleNamespace(span=12, review_share=0.3)
+        ),
+        np_random=np.random.default_rng(0),
+        _own_states=[],
+        _hard_spots=[],
+        _mix=(0.0, 1.0),
+        _archive_waypoints=np.array([]),
+        curriculum_done=True,
+        frontier=0,
+    )
+    picks = [RouteEnv._draw_start(env)[0].waypoint for _ in range(400)]
+    low = sum(p < 10 for p in picks)
+    high = sum(80 <= p < 90 for p in picks)
+    assert low + high == 400 and 150 < low < 250
+
+
+def test_level_task_sets_the_fall_cost_and_focus_for_its_level_only():
+    # Level 4 left multi.yaml (M29); its specialist config keeps the M26 settings.
+    l4_cfg = RoutePPOConfig.load(Path("configs/ppo/l4_specialist.yaml"))
+    l4 = next(t for t in l4_cfg.levels if t.name == "l4")
+    assert l4_cfg.for_level(l4).reward.fall_shaping > 0
+    assert l4_cfg.for_level(l4).starts.focus is not None
+    cfg = RoutePPOConfig.load(Path("configs/ppo/multi.yaml"))
+    for task in cfg.levels:
+        assert cfg.for_level(task).reward.fall_shaping == 0
+        assert cfg.for_level(task).starts.focus == task.practice_focus
+    assert l4_cfg.for_level(l4).reward.momentum == 0  # speed: false still holds
+
+
+def test_own_run_settings_of_one_level():
+    cfg = RoutePPOConfig.load(Path("configs/ppo/multi.yaml"))
+    own = {t.name: cfg.for_level(t).own_runs for t in cfg.levels}
+    assert (own["l6"].own_share, own["l6"].min_cover) == (1.0, 0.5)
+    assert (own["l3"].own_share, own["l3"].min_cover) == (0.5, 0.0)
+
+
+def test_forbidden_area_ends_the_route_episode_as_a_failure():
+    from types import SimpleNamespace
+
+    from dkl_agents.goexplore.config import LevelConfig
+    from dkl_agents.ppo.route_env import DAMAGE_STOPS, RouteTracker
+
+    level = LevelConfig(save_state="x", main_map=5, forbidden_areas=[(0, 300, 70, 460)])
+    tracker = SimpleNamespace(
+        level=level,
+        lives=3,
+        kong=0,
+        partner=False,
+        allowed={5},
+        previous_state=0,
+        previous_map=5,
+        mask=0,
+    )
+
+    def stop(x: float, y: float, map_id: int = 5) -> str | None:
+        state = SimpleNamespace(
+            player_state=0, lives=3, kong=0, partner=False, map_id=map_id, x=x, y=y
+        )
+        return RouteTracker._stop(tracker, state)  # type: ignore[arg-type]
+
+    assert stop(59, 392) == "S14" and "S14" in DAMAGE_STOPS
+    assert stop(87, 392) is None  # the start
+    assert stop(59, 200) is None  # above the area
+
+
+def test_a_fall_past_a_later_waypoint_does_not_count_until_the_landing():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_env import JUMPING, ON_GROUND, RouteTracker
+
+    def waypoint_after(fall_skip: int | None, player_state: int, dy: float, ahead: int) -> int:
+        tracker = SimpleNamespace(
+            route=SimpleNamespace(
+                cell_width=32, cell_height=32, waypoints=[SimpleNamespace(frames=0)] * 40
+            ),
+            settings=SimpleNamespace(lookahead=20, fall_skip=fall_skip),
+            index={(11, 4, 106, 0, 0, 0): [10 + ahead]},
+            mask=0, letters=0, waypoint=10, waypoints_gained=0, waypoint_momentum=0.0,
+            previous_dy=dy, momentum=lambda: 0.0, level_frames=lambda _: 0,
+        )  # fmt: skip
+        state = SimpleNamespace(map_id=11, x=130.0, y=3400.0, player_state=player_state, frame=1)
+        RouteTracker._advance(tracker, state)  # type: ignore[arg-type]
+        return tracker.waypoint
+
+    assert waypoint_after(None, JUMPING, 4.0, 9) == 19  # level 4: paid for the fall
+    assert waypoint_after(3, JUMPING, 4.0, 9) == 10
+    assert waypoint_after(3, ON_GROUND, 0.0, 9) == 19  # landed: the shortcut counts
+    assert waypoint_after(3, JUMPING, -4.0, 9) == 19  # rising, e.g. out of a barrel
+    assert waypoint_after(3, JUMPING, 4.0, 2) == 12  # the next cells of a normal jump
+
+
+def test_explored_action_log_prob_has_a_floor():
+    import torch
+
+    from dkl_agents.ppo.route_train import MIN_EXPLORED_LOG_PROB, use_executed_actions
+
+    class Sure:  # a policy that is all but certain of action 0
+        def get_distribution(self, obs):
+            logits = torch.tensor([[0.0, -400.0, -400.0]] * len(obs))
+            return SimpleNamespace(
+                log_prob=lambda a: torch.distributions.Categorical(logits=logits).log_prob(a)
+            )
+
+    from types import SimpleNamespace
+
+    rollout = {
+        "infos": [{}, {"executed_action": 1}],
+        "actions": np.array([0, 0]),
+        "log_probs": torch.tensor([-0.1, -0.1]),
+        "obs_tensor": [0, 0],
+    }
+    assert use_executed_actions(rollout, Sure()) == 1
+    assert rollout["actions"][1] == 1
+    assert float(rollout["log_probs"][1]) == MIN_EXPLORED_LOG_PROB
+    assert abs(float(rollout["log_probs"][0]) + 0.1) < 1e-6
+
+
+def test_a_roadblock_opens_when_its_bonus_room_is_taken():
+    from dkl_agents.goexplore.config import in_forbidden_area
+
+    areas = [(450, 0, 5000, 600, 2)]  # level 6: right of the cliff until room bit 2 (0x38)
+    assert in_forbidden_area(areas, 600, 300, bonus_mask=0)
+    assert in_forbidden_area(areas, 600, 300, bonus_mask=0b011)  # other rooms do not open it
+    assert not in_forbidden_area(areas, 600, 300, bonus_mask=0b100)
+    assert not in_forbidden_area(areas, 400, 300, bonus_mask=0)
+    assert in_forbidden_area([(0, 300, 70, 460)], 59, 392, bonus_mask=0b111)  # no bit: always
+
+
+def test_defeat_watch_counts_a_stomp_but_not_a_tire_bounce():
+    from dkl_agents.ppo.route_env import DefeatWatch
+    from dkl_core.tools.explore import GameObject
+
+    snake, tire = 0x5480, 0x4B4E
+    watch = DefeatWatch()
+    # Bounce over a snake (10 px below the Kong) and a tire further away; then the snake falls.
+    objects = [GameObject(3, 583, 298, snake), GameObject(0, 700, 392, tire)]
+    assert watch.update(objects, 0, 590, 288, True, False) == 0
+    assert watch.update([GameObject(3, 590, 320, snake)], 10, 600, 240, False, False) == 0
+    assert watch.update([GameObject(3, 600, 360, snake)], 30, 610, 220, False, False) == 1
+    assert watch.defeats == 1 and not watch.pending
+    # A bounce on a tire: the tire stays where it is, so nothing is counted.
+    watch = DefeatWatch()
+    watch.update([GameObject(0, 428, 392, tire)], 0, 430, 380, True, False)
+    for frame in range(1, 100):
+        assert watch.update([GameObject(0, 428, 392, tire)], frame, 430, 300, False, False) == 0
+    assert watch.defeats == 0 and not watch.pending
+
+
+def test_defeat_watch_counts_a_roll_into_an_enemy():
+    from dkl_agents.ppo.route_env import DefeatWatch
+    from dkl_core.tools.explore import GameObject
+
+    snake = 0x5480
+    watch = DefeatWatch()
+    # Level 6, measured: rolling at the snake's height, 20 px away; it rises, then falls 57 px.
+    assert watch.update([GameObject(3, 588, 297, snake)], 27, 567, 305, False, True) == 0
+    assert watch.update([GameObject(3, 600, 278, snake)], 39, 587, 305, False, True) == 0
+    assert watch.update([GameObject(3, 624, 361, snake)], 63, 629, 305, False, False) == 1
+    # Rolling past an enemy one floor lower is no contact.
+    watch = DefeatWatch()
+    watch.update([GameObject(3, 588, 392, snake)], 0, 580, 305, False, True)
+    assert not watch.pending
+
+
+def test_a_jump_that_gains_nothing_is_useless():
+    from types import SimpleNamespace
+
+    from dkl_agents.ppo.route_env import JUMPING, ON_GROUND, RouteTracker
+
+    t = SimpleNamespace(
+        previous_state=ON_GROUND, previous_map=13, waypoint=5, mask=0, letters=0,
+        defeat_watch=SimpleNamespace(defeats=0), jump_from=None, jump_rose=False,
+        new_useless_jumps=0, useless_jumps=0,
+    )  # fmt: skip
+
+    def frame(state: int, dy: float) -> None:
+        RouteTracker._check_jump(t, SimpleNamespace(player_state=state, map_id=13), dy)  # type: ignore[arg-type]
+        t.previous_state = state
+
+    for state, dy in ((JUMPING, 0), (JUMPING, -6), (JUMPING, 5), (ON_GROUND, 0)):
+        frame(state, dy)  # a jump in place
+    assert t.useless_jumps == 1
+    for state, dy in ((JUMPING, 0), (JUMPING, -6), (JUMPING, 5)):
+        frame(state, dy)
+    t.waypoint = 7  # a jump forward: two new waypoints
+    frame(ON_GROUND, 0)
+    assert t.useless_jumps == 1
+    for state, dy in ((JUMPING, 2), (JUMPING, 5), (ON_GROUND, 0)):
+        frame(state, dy)  # a fall off a ledge (no rise) is not a jump
+    assert t.useless_jumps == 1

@@ -1,0 +1,48 @@
+# Level 4 (Deck Trek), logical routes only (user, 23 Dec 2026): the route of goexplore_l4_005 needs a bounce on a leaping
+# Kritter at 32 s (rope ladder, x 160, y 2850) that PPO does not learn. Rules (climb.py): no bounce on a leaping Kritter or a bird (S15), and
+# never standing more than 56 px below the highest place so far (S16; the old route went 68 px down at most).
+# The old route seeds the archive up to its first broken rule. Next to the generalist: 8 workers.
+# Start: uv run dkl-train-goexplore configs/goexplore/level4_logical.yaml   (resumes)
+experiment_id: goexplore_l4_006
+seed: 46
+workers: 8
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 100000
+
+level:
+  save_state: l4_start_dk_partner
+  main_map: 0x0B
+  bonus_maps: {0x2F: 0, 0x23: 1}
+  fall_fails_room: true
+  room_fall_ends_run: true
+  require_all_rooms: true
+  require_all_letters: true
+  no_bounce_on: [0x4D07, 0x4424]   # the leaping Kritter and the bird on a ledge; beavers, snakes and tires stay allowed
+  max_descent: 56
+  room_needs_letters: {0x2F: 0b1100, 0x23: 0b1111}   # from round ~1,820: K and O by the end of room 0x2F, N and G in room 0x23
+
+cell: {width: 16, height: 16}
+
+explore:
+  actions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  budget_genes: 80
+  hold_min: 1
+  hold_max: 24
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 8.0
+  letter_weight: 2.0
+  room_weight: 60.0
+  seen_power: 1.0
+  room_share: 0.4
+  room_share_done: 0.1
+  animal_weight: 4.0
+
+seed_route:
+  ga_population: null
+  route_from: goexplore_l4_005

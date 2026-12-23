@@ -1,0 +1,46 @@
+# Level 6 (Tire Trail, map 0x0D), second route (user, 19 Dec 2026): the left bonus room 0x38 first, from the
+# cliff near x 400, instead of the backtrack from x 1700 in goexplore_l6_001. Same 100% rules.
+# Start: uv run dkl-train-goexplore configs/goexplore/level6_left_room.yaml
+experiment_id: goexplore_l6_002
+seed: 62
+workers: 12                     # the generalist trains at the same time (as level 7)
+runs_per_iteration: 64
+checkpoint_every: 10
+max_iterations: 100000
+
+level:
+  save_state: l6_start_dk_partner
+  main_map: 0x0D
+  bonus_maps: {0x25: 0, 0x27: 1, 0x38: 2}   # found by goexplore_l6_001
+  discover_bonus_maps: false
+  # Roadblock (user, 19 Dec): right of the cliff (x 450 on) is closed until room 0x38 (bit 2) is taken: drop
+  # from the cliff and go left into 0x38 first. goexplore_l6_001 went on to x 1700 and came back for it (110
+  # waypoints, 2,100 frames), and PPO died on that first pass at x 420 and x 668.
+  forbidden_areas: [[450, 0, 6000, 1000, 2]]
+  fall_fails_room: true
+  room_fall_ends_run: true
+  require_all_rooms: true
+  require_all_letters: true
+
+cell: {width: 32, height: 32}
+
+explore:
+  actions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  budget_genes: 50
+  hold_min: 1
+  hold_max: 24
+  repeat_probability: 0.9
+  no_new_cell_frames: 300
+
+selection:
+  front_bonus: 3.0
+  front_window: 5
+  bonus_bit_weight: 8.0
+  letter_weight: 2.0
+  room_weight: 20.0
+  seen_power: 0.5
+  room_share: 0.4
+  animal_weight: 4.0
+
+seed_route:
+  ga_population: null             # one random run seeds the archive

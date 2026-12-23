@@ -10,6 +10,7 @@ from pathlib import Path
 
 from dkl_core import paths
 
+from .climb import NO_MEMORY, Memory
 from .config import GoExploreConfig, SelectionConfig
 from .runner import Arrival, CellKey, Gene
 
@@ -25,6 +26,7 @@ class Entry:
     times_chosen: int = 0
     times_seen: int = 0
     last_new_cell_iteration: int = -1  # last iteration in which a run from here found a new cell
+    climb: Memory = NO_MEMORY  # what the climb rules know at the state (climb.ClimbRules)
 
 
 @dataclass
@@ -84,6 +86,24 @@ def chart_score(finished: bool, bonus_mask: int, frames: int, letters: int = 0) 
     )
 
 
+# Route pool (user, 18 Dec 2026): up to POOL_SIZE complete routes per category with different
+# paths. Path = the set of coarse squares (map, x // POOL_SQUARE, y // POOL_SQUARE) a route passes.
+POOL_SIZE = 8
+POOL_SQUARE = 64
+POOL_DISTANCE = 0.2  # Jaccard distance: at least 20% of the squares differ
+
+
+def path_distance(a: frozenset, b: frozenset) -> float:
+    union = len(a | b)
+    return 1.0 - len(a & b) / union if union else 0.0
+
+
+@dataclass
+class PooledFinish:
+    finish: Finish
+    path: frozenset
+
+
 @dataclass
 class Archive:
     entries: dict[CellKey, Entry] = field(default_factory=dict)
@@ -92,6 +112,8 @@ class Archive:
     # Bonus map ID -> bit, found during the run (LevelConfig.discover_bonus_maps). Kept in the
     # archive because the bits in every saved cell key depend on it.
     bonus_maps: dict[int, int] = field(default_factory=dict)
+    # Different complete routes per category (see add_to_pool).
+    finish_pool: dict[int, list[PooledFinish]] = field(default_factory=dict)
 
     def best_frames(self) -> dict[CellKey, int]:
         return {key: entry.frames for key, entry in self.entries.items()}
@@ -111,6 +133,7 @@ class Archive:
             # A faster entry gets new exploration: its later cells may now be reachable sooner.
             times_chosen=0,
             times_seen=current.times_seen if current else 0,
+            climb=arrival.climb,
         )
         self.entries[arrival.key] = entry
         return "new" if current is None else "faster"
@@ -128,6 +151,40 @@ class Archive:
             mask, frames, list(genes), iteration, letters
         )
         return True
+
+    def pool(self, category_id: int) -> list[PooledFinish]:
+        """The pool of different complete routes of one category (fastest first)."""
+        # Archives pickled before 18 Dec 2026 have no pool.
+        if not hasattr(self, "finish_pool"):
+            self.finish_pool = {}
+        return self.finish_pool.setdefault(category_id, [])
+
+    def pool_wants(self, category_id: int, frames: int) -> bool:
+        """Cheap pre-check before a replay: could a route this fast enter the pool?"""
+        pool = self.pool(category_id)
+        return len(pool) < POOL_SIZE or frames < pool[-1].finish.frames
+
+    def add_to_pool(self, category_id: int, finish: Finish, path: frozenset) -> str | None:
+        """Keep up to POOL_SIZE routes that take clearly different paths (user, 18 Dec 2026).
+
+        A route that is near an existing one (path distance below POOL_DISTANCE) replaces it
+        only when it is faster; otherwise a new route takes a free place or the slowest one's.
+        PPO can then fall back to another route when one has a section it cannot learn.
+        """
+        pool = self.pool(category_id)
+        for index, other in enumerate(pool):
+            if path_distance(path, other.path) < POOL_DISTANCE:
+                if finish.frames >= other.finish.frames:
+                    return None
+                pool[index] = PooledFinish(finish, path)
+                pool.sort(key=lambda p: p.finish.frames)
+                return "faster"
+        if len(pool) >= POOL_SIZE and finish.frames >= pool[-1].finish.frames:
+            return None
+        pool.append(PooledFinish(finish, path))
+        pool.sort(key=lambda p: p.finish.frames)
+        del pool[POOL_SIZE:]
+        return "new"
 
     def best_finish(self) -> Finish | None:
         if not self.finishes:
